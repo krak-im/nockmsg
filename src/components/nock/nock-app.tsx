@@ -109,14 +109,13 @@ function AndroidInstall({ detail = false }: { detail?: boolean }) {
     <section className={detail ? "nock-apk mt-3 rounded-3xl bg-surface p-4" : "nock-apk flex flex-col gap-2"}>
       {detail ? (
         <>
-          <p className="text-sm text-subtle">Android · version 2.1.2</p>
+          <p className="text-sm text-subtle">Android · version 2.1.3</p>
           <p className="mt-2 text-sm text-muted">
-            The phone opens this same Nock. It does not ask for an address. Use a link code if it should share this
-            device key.
+            The phone opens this same Nock. It does not ask for an address. This device keeps its own key.
           </p>
         </>
       ) : (
-        <p className="text-center text-xs text-subtle">Android · version 2.1.2</p>
+        <p className="text-center text-xs text-subtle">Android · version 2.1.3</p>
       )}
       <a
         className={
@@ -1235,14 +1234,9 @@ function You() {
         <p className="text-sm text-subtle">Device key</p>
         <p className="mt-2 font-mono text-sm tracking-wide">{identity.deviceLabel}</p>
         <p className="mt-3 text-sm text-muted">
-          The same on the web and the phone once this account is linked. It comes from the key, not from whichever
-          screen you opened.
+          This key stays on this device. It is not a phone number, and it is not shared with another device.
         </p>
       </section>
-
-      <LinkedDevices />
-
-      <ShareKey />
 
       <section className="mt-3 rounded-3xl bg-surface p-4">
         <div className="flex items-center gap-2">
@@ -1302,12 +1296,16 @@ function CallScreen() {
     let started = false;
     let ctx: AudioContext | null = null;
     let raf = 0;
+    let repeat = 0;
     const timer = window.setTimeout(() => {
       if (dead) return;
       started = true;
       const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
       openCall(code);
       signalCall(code, "voice");
+      repeat = window.setInterval(() => {
+        if (!dead) signalCall(code, "voice");
+      }, 2000);
       void (async () => {
         try {
           const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
@@ -1350,6 +1348,7 @@ function CallScreen() {
     return () => {
       dead = true;
       window.clearTimeout(timer);
+      window.clearInterval(repeat);
       cancelAnimationFrame(raf);
       void ctx?.close();
       streamRef.current?.getTracks().forEach((track) => track.stop());
@@ -1476,8 +1475,9 @@ function IncomingCall() {
   if (!incoming) return null;
   return (
     <div className="mx-3 mt-3 flex items-center justify-between gap-3 rounded-2xl bg-surface px-4 py-3">
-      <p className="min-w-0 truncate text-sm">
-        {incoming.name} · voice
+      <p className="min-w-0">
+        <span className="block text-xs text-subtle">Incoming voice call</span>
+        <span className="block truncate text-sm font-medium">{incoming.name}</span>
       </p>
       <div className="flex shrink-0 gap-2">
         <Button

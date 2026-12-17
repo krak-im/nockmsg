@@ -31,7 +31,7 @@ async function relayFetch(key: string, init?: RequestInit): Promise<Response | n
   try {
     return await fetch(`${RELAY}/${encodeURIComponent(key)}`, {
       ...init,
-      headers: { "user-agent": "NockSite/2.1.2", ...(init?.headers ?? {}) },
+      headers: { "user-agent": "NockSite/2.1.3", ...(init?.headers ?? {}) },
     });
   } catch {
     return null;
@@ -43,6 +43,33 @@ async function relayGet(key: string): Promise<string | null> {
   if (!res?.ok) return null;
   const text = await res.text();
   return text.length > 0 ? text : null;
+}
+
+export async function relayWriteRing(
+  toCode: string,
+  ring: { from: string; name: string; kind: "voice" | "end"; at: number },
+): Promise<boolean> {
+  return relayPut(`ring-${toCode}`, JSON.stringify({ ...ring, exp: Date.now() + 45_000 }));
+}
+
+export async function relayReadRing(
+  toCode: string,
+): Promise<{ from: string; name: string; kind: "voice" | "end"; at: number } | null> {
+  const raw = await relayGet(`ring-${toCode}`);
+  if (!raw) return null;
+  try {
+    const row = JSON.parse(raw) as { from?: string; name?: string; kind?: string; at?: number; exp?: number };
+    if (typeof row.exp !== "number" || row.exp <= Date.now()) return null;
+    if (!/^\d{4}$/.test(row.from ?? "") || (row.kind !== "voice" && row.kind !== "end")) return null;
+    return {
+      from: row.from!,
+      name: typeof row.name === "string" ? row.name.slice(0, 32) : row.from!,
+      kind: row.kind,
+      at: Number(row.at) || 0,
+    };
+  } catch {
+    return null;
+  }
 }
 
 async function relayPut(key: string, value: string): Promise<boolean> {

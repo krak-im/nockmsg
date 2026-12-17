@@ -106,7 +106,10 @@ async function pullInbox(identity: Identity) {
   try {
     const res = await fetch(`/api/mesh?${params}`);
     if (res.ok) {
-      const body = (await res.json()) as { messages?: { id: number; envelope: unknown }[] };
+      const body = (await res.json()) as {
+        messages?: { id: number; envelope: unknown }[];
+        ring?: { from?: string; name?: string; kind?: string; at?: number } | null;
+      };
       for (const row of body.messages ?? []) {
         since = Math.max(since, Number(row.id) || 0);
         if (isEnvelope(row.envelope)) {
@@ -115,6 +118,7 @@ async function pullInbox(identity: Identity) {
           hooks?.onEnvelope(row.envelope);
         }
       }
+      noteRing(identity, body.ring);
     }
   } catch {
     // The site inbox can miss mail when instances do not share memory. The public mailbox is the fallback.
@@ -131,14 +135,17 @@ async function pullInbox(identity: Identity) {
     seenBody.add(body);
     hooks?.onEnvelope(envelope);
   }
-  const ring = await relayLoadRing(identity.code);
-  if (ring && ring.from !== identity.code) {
-    const stamp = `${ring.from}:${ring.kind}:${ring.at}`;
-    if (stamp !== seenRing) {
-      seenRing = stamp;
-      hooks?.onCall?.(ring.from, ring.name, ring.kind);
-    }
-  }
+  noteRing(identity, await relayLoadRing(identity.code));
+}
+
+function noteRing(identity: Identity, ring: { from?: string; name?: string; kind?: string; at?: number } | null | undefined) {
+  if (!ring || ring.from === identity.code) return;
+  if (ring.kind !== "voice" && ring.kind !== "end") return;
+  if (!/^\d{4}$/.test(ring.from ?? "")) return;
+  const stamp = `${ring.from}:${ring.kind}:${ring.at || 0}`;
+  if (stamp === seenRing) return;
+  seenRing = stamp;
+  hooks?.onCall?.(ring.from!, typeof ring.name === "string" && ring.name ? ring.name : ring.from!, ring.kind);
 }
 
 function schedulePoll(identity: Identity) {
@@ -422,20 +429,31 @@ export function setCallMedia(code: string, stream: MediaStream | null): void {
 }
 
 export function signalCall(code: string, kind: "voice" | "video" | "end"): void {
-  if (!activeIdentity) return;
+  if (!activeIdentity || !/^\d{4}$/.test(code) || code === activeIdentity.code) return;
+  const tone = kind === "end" ? "end" : "voice";
   ensureOutbound(code);
   link?.outbounds.get(code)?.send({
     t: "call",
-    kind,
+    kind: tone,
     code: activeIdentity.code,
     name: activeIdentity.username,
   });
-  void relaySaveRing(code, {
-    from: activeIdentity.code,
-    name: activeIdentity.username,
-    kind,
-    at: Date.now(),
-  });
+  const at = Date.now();
+  const name = activeIdentity.username;
+  void relaySaveRing(code, { from: activeIdentity.code, name, kind: tone, at });
+  void fetch("/api/mesh", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      op: "ring",
+      fromCode: activeIdentity.code,
+      deviceId: activeIdentity.deviceId,
+      toCode: code,
+      name,
+      kind: tone,
+      at,
+    }),
+  }).catch(() => undefined);
 }
 
 export async function deliverLive(identity: Identity, toCode: string, envelope: WireEnvelope): Promise<boolean> {

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { getSql, type Sql } from "@/lib/db";
-import { relayReadDirectory, relayReadLink, relayWriteDirectory, relayWriteLink, relayWriteMail } from "./relay.server";
+import { relayReadDirectory, relayReadLink, relayReadRing, relayWriteDirectory, relayWriteLink, relayWriteMail, relayWriteRing } from "./relay.server";
 
 const CODE = z.string().regex(/^\d{4}$/);
 const DEVICE = z.string().regex(/^[a-zA-Z0-9_-]{8,64}$/);
@@ -82,6 +82,16 @@ const wipedSchema = z.object({
   installId: z.string().regex(/^[a-f0-9]{16}$/),
 });
 
+const ringSchema = z.object({
+  op: z.literal("ring"),
+  fromCode: CODE,
+  deviceId: DEVICE,
+  toCode: CODE,
+  name: z.string().min(1).max(32),
+  kind: z.enum(["voice", "end"]),
+  at: z.number().int().positive(),
+});
+
 const postSchema = z.discriminatedUnion("op", [
   registerSchema,
   touchSchema,
@@ -90,6 +100,7 @@ const postSchema = z.discriminatedUnion("op", [
   installSchema,
   forgetSchema,
   wipedSchema,
+  ringSchema,
 ]);
 
 const globalRef = globalThis as typeof globalThis & {
@@ -118,6 +129,16 @@ function ensureSchema(sql: Sql): Promise<void> {
        )`,
     );
     await sql.query(`CREATE INDEX IF NOT EXISTS nock_mail_inbox ON nock_mail (to_code, id)`);
+    await sql.query(
+      `CREATE TABLE IF NOT EXISTS nock_ring (
+         to_code TEXT PRIMARY KEY,
+         from_code TEXT NOT NULL,
+         name TEXT NOT NULL,
+         kind TEXT NOT NULL,
+         at BIGINT NOT NULL,
+         expires_at TIMESTAMPTZ NOT NULL
+       )`,
+    );
     await sql.query(
       `CREATE TABLE IF NOT EXISTS nock_link (
          id TEXT PRIMARY KEY,
@@ -299,7 +320,17 @@ async function handleGet(url: URL): Promise<Response> {
         return [];
       }
     });
-    return json({ messages });
+    const rings = await sql.query<{ from_code: string; name: string; kind: string; at: string }>(
+      `SELECT from_code, name, kind, at FROM nock_ring WHERE to_code = $1 AND expires_at > now()`,
+      [code.data],
+    );
+    const stored = rings[0];
+    const relay = await relayReadRing(code.data);
+    const ring =
+      stored && (stored.kind === "voice" || stored.kind === "end")
+        ? { from: stored.from_code, name: stored.name, kind: stored.kind, at: Number(stored.at) || 0 }
+        : relay;
+    return json({ messages, ring });
   }
 
   if (op === "link") {
@@ -423,6 +454,21 @@ async function handlePost(request: Request): Promise<Response> {
   if (msg.op === "wiped") {
     if (!(await owns(sql, msg.code, msg.deviceId))) return json({ error: "forbidden" }, 403);
     await sql.query(`DELETE FROM nock_revoke WHERE code = $1 AND install_id = $2`, [msg.code, msg.installId]);
+    return json({ ok: true });
+  }
+
+  if (msg.op === "ring") {
+    if (!(await owns(sql, msg.fromCode, msg.deviceId))) return json({ error: "forbidden" }, 403);
+    if (msg.fromCode === msg.toCode) return json({ error: "invalid" }, 400);
+    const at = Math.min(msg.at, Date.now() + 5_000);
+    await sql.query(
+      `INSERT INTO nock_ring (to_code, from_code, name, kind, at, expires_at)
+       VALUES ($1, $2, $3, $4, $5, now() + interval '45 seconds')
+       ON CONFLICT (to_code) DO UPDATE
+         SET from_code = EXCLUDED.from_code, name = EXCLUDED.name, kind = EXCLUDED.kind, at = EXCLUDED.at, expires_at = EXCLUDED.expires_at`,
+      [msg.toCode, msg.fromCode, msg.name.slice(0, 32), msg.kind, at],
+    );
+    await relayWriteRing(msg.toCode, { from: msg.fromCode, name: msg.name.slice(0, 32), kind: msg.kind, at });
     return json({ ok: true });
   }
 
