@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ink">#121412</color>
+    <color name="fg">#F3F5F1</color>
+    <color name="muted">#A7ADA3</color>
+    <color name="subtle">#72786E</color>
+    <color name="elevated">#232824</color>
+    <color name="accent">#D7E0D4</color>
+    <color name="accent_fg">#141714</color>
+    <color name="danger">#E7B1A8</color>
+</resources>

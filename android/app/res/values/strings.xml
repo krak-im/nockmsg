@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Nock</string>
+    <string name="tagline">Messages, voice, and video. No phone number.</string>
+    <string name="site_hint">https://your-site.grok.me</string>
+    <string name="open">Open Nock</string>
+    <string name="footnote">Paste the address of your published Nock site. It stays on this phone. Calls can use the microphone and camera.</string>
+    <string name="bad_url">Enter a web address, like https://your-site.grok.me</string>
+    <string name="load_failed">Couldn’t open that site. Check the address and your connection, then try again.</string>
+    <string name="ssl_failed">That site’s security certificate was rejected.</string>
+    <string name="leave_title">Leave Nock?</string>
+    <string name="leave_message">You can point this install at a different site, or close the app.</string>
+    <string name="switch_site">Different site</string>
+    <string name="close_app">Close</string>
+</resources>

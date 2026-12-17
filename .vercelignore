@@ -1,0 +1,7 @@
+.toolcache
+android
+screenshots
+artifacts
+/nock.apk
+.vercel
+**/.gradle

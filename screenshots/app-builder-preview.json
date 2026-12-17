@@ -1,0 +1,36 @@
+{
+  "url": "http://127.0.0.1:8080/",
+  "viewports": {
+    "desktop": {
+      "width": 1280,
+      "height": 800,
+      "status": 200,
+      "title": "Nock",
+      "hasCanvas": false,
+      "bodyTextLen": 557,
+      "bodyTextHash": "df56e9a6a34f3c163502ee27c289c157fe90c247aba4e4a709679e50e6a0663e",
+      "bodyTextPrefix": "Nock Messages, voice, and video with no phone number. This devic",
+      "horizontalOverflow": false,
+      "consoleErrors": [],
+      "pageErrors": [],
+      "screenshot": "/workspace/screenshots/app-builder-preview.png"
+    },
+    "mobile": {
+      "width": 390,
+      "height": 844,
+      "status": 200,
+      "title": "Nock",
+      "hasCanvas": false,
+      "bodyTextLen": 225,
+      "bodyTextHash": "d24344ad1f934adf9a9fc48e2a374e63ed0ff0afb548e077a08f4043bcc88a7d",
+      "bodyTextPrefix": "Private mesh No phone number. Ever. Nock never asks for a mobile",
+      "horizontalOverflow": false,
+      "consoleErrors": [],
+      "pageErrors": [],
+      "screenshot": "/workspace/screenshots/app-builder-preview-mobile.png"
+    }
+  },
+  "brandWarnings": [],
+  "authWarnings": [],
+  "verdictFile": "/workspace/screenshots/app-builder-preview.json"
+}

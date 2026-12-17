@@ -1,0 +1,41 @@
+{
+  "url": "http://127.0.0.1:8081/",
+  "viewports": {
+    "desktop": {
+      "width": 1280,
+      "height": 800,
+      "status": 200,
+      "title": "Nock",
+      "hasCanvas": false,
+      "bodyTextLen": 357,
+      "bodyTextHash": "3f16f985e084366893d80782dae87dbaa55b91afb229c03dbcf04b60ce447192",
+      "bodyTextPrefix": "Nock Messages, voice, and video with no phone number. This devic",
+      "horizontalOverflow": false,
+      "consoleErrors": [],
+      "pageErrors": [],
+      "screenshot": "/workspace/screenshots/app-builder-built.png"
+    },
+    "mobile": {
+      "width": 390,
+      "height": 844,
+      "status": 200,
+      "title": "Nock",
+      "hasCanvas": false,
+      "bodyTextLen": 25,
+      "bodyTextHash": "d36d0ab42d8ca0b109b6bf99e38c3e801234636af3922b11ebeccaad2f636323",
+      "bodyTextPrefix": "Nock Opening this device…",
+      "horizontalOverflow": false,
+      "consoleErrors": [],
+      "pageErrors": [],
+      "screenshot": "/workspace/screenshots/app-builder-built-mobile.png"
+    }
+  },
+  "brandWarnings": [],
+  "authWarnings": [],
+  "verdictFile": "/workspace/screenshots/app-builder-built.json",
+  "divergesFromBaseline": true,
+  "baselineReasons": [
+    "desktop: body text changed (546 -> 357 chars, hash mismatch)",
+    "mobile: body text collapsed (214 -> 25 chars)"
+  ]
+}

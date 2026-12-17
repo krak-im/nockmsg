@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="Nock">
+  <rect width="32" height="32" rx="7" fill="#121412"/>
+  <g fill="#d7e0d4">
+    <circle cx="11" cy="11" r="3.7"/>
+    <circle cx="21" cy="11" r="3.7"/>
+    <circle cx="11" cy="21" r="3.7"/>
+    <circle cx="21" cy="21" r="3.7"/>
+  </g>
+</svg>
