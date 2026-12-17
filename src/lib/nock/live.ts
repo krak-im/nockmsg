@@ -1,5 +1,5 @@
 import { P2PRoom } from "@/lib/multiplayer";
-import { relayLoadDirectory, relayLoadLink, relayLoadMail, relaySaveDirectory, relaySaveLink, relaySaveMail } from "./relay";
+import { relayLoadDirectory, relayLoadLink, relayLoadMail, relayLoadRing, relaySaveDirectory, relaySaveLink, relaySaveMail, relaySaveRing } from "./relay";
 import type { Identity, PublicJwk, WireEnvelope } from "./types";
 
 type Hooks = {
@@ -21,6 +21,7 @@ let hooks: Hooks | null = null;
 let activeIdentity: Identity | null = null;
 let since = 0;
 const seenRelay = new Set<string>();
+let seenRing = "";
 let pollTimer: ReturnType<typeof setTimeout> | null = null;
 let stopped = true;
 const remoteStreams = new Map<string, MediaStream>();
@@ -100,17 +101,30 @@ async function pullInbox(identity: Identity) {
     device: identity.deviceId,
     since: String(since),
   });
-  const res = await fetch(`/api/mesh?${params}`);
-  if (!res.ok) return;
-  const body = (await res.json()) as { messages?: { id: number; envelope: unknown }[] };
-  for (const row of body.messages ?? []) {
-    since = Math.max(since, Number(row.id) || 0);
-    if (isEnvelope(row.envelope)) hooks?.onEnvelope(row.envelope);
+  try {
+    const res = await fetch(`/api/mesh?${params}`);
+    if (res.ok) {
+      const body = (await res.json()) as { messages?: { id: number; envelope: unknown }[] };
+      for (const row of body.messages ?? []) {
+        since = Math.max(since, Number(row.id) || 0);
+        if (isEnvelope(row.envelope)) hooks?.onEnvelope(row.envelope);
+      }
+    }
+  } catch {
+    // The site inbox can miss mail when instances do not share memory. The public mailbox is the fallback.
   }
   for (const envelope of await relayLoadMail(identity.code)) {
     if (!isEnvelope(envelope) || seenRelay.has(envelope.id)) continue;
     seenRelay.add(envelope.id);
     hooks?.onEnvelope(envelope);
+  }
+  const ring = await relayLoadRing(identity.code);
+  if (ring && ring.from !== identity.code) {
+    const stamp = `${ring.from}:${ring.kind}:${ring.at}`;
+    if (stamp !== seenRing) {
+      seenRing = stamp;
+      hooks?.onCall?.(ring.from, ring.name, ring.kind);
+    }
   }
 }
 
@@ -123,7 +137,7 @@ function schedulePoll(identity: Identity) {
         hooks?.onPump?.();
         schedulePoll(identity);
       });
-  }, 2500);
+  }, 1000);
 }
 
 export function startMesh(identity: Identity, next: Hooks): () => void {
@@ -132,6 +146,7 @@ export function startMesh(identity: Identity, next: Hooks): () => void {
   hooks = next;
   activeIdentity = identity;
   since = 0;
+  seenRing = "";
   const inbox = new P2PRoom({
     room: `c${identity.code}`,
     selfId: identity.deviceId,
@@ -265,11 +280,15 @@ export async function publishLink(
       const body = (await res.json().catch(() => null)) as { ok?: boolean } | null;
       localOk = body?.ok === true;
     }
-    const relay = await relaySaveLink(link, payload);
+    let relay = await relaySaveLink(link, payload);
+    if (relay === "offline") relay = await relaySaveLink(link, payload);
+    if (localOk) return "ok";
     if (relay === "collision") return "collision";
-    if (localOk || relay === "ok") return "ok";
+    if (relay === "ok") return "ok";
     return "offline";
   } catch {
+    const relay = await relaySaveLink(link, payload);
+    if (relay === "ok" || relay === "collision") return relay;
     return relaySaveLink(link, payload);
   }
 }
@@ -364,6 +383,12 @@ export function signalCall(code: string, kind: "voice" | "video" | "end"): void 
     code: activeIdentity.code,
     name: activeIdentity.username,
   });
+  void relaySaveRing(code, {
+    from: activeIdentity.code,
+    name: activeIdentity.username,
+    kind,
+    at: Date.now(),
+  });
 }
 
 export async function deliverLive(identity: Identity, toCode: string, envelope: WireEnvelope): Promise<boolean> {
@@ -381,7 +406,8 @@ export async function deliverLive(identity: Identity, toCode: string, envelope: 
         envelope,
       }),
     });
-    const mailed = await relaySaveMail(toCode, envelope);
+    let mailed = await relaySaveMail(toCode, envelope);
+    if (!mailed) mailed = await relaySaveMail(toCode, envelope);
     let localOk = false;
     if (res.ok) {
       const body = (await res.json().catch(() => null)) as { ok?: boolean } | null;
@@ -389,7 +415,8 @@ export async function deliverLive(identity: Identity, toCode: string, envelope: 
     }
     return direct || localOk || mailed;
   } catch {
-    const mailed = await relaySaveMail(toCode, envelope);
+    let mailed = await relaySaveMail(toCode, envelope);
+    if (!mailed) mailed = await relaySaveMail(toCode, envelope);
     return direct || mailed;
   }
 }

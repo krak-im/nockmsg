@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { getSql, type Sql } from "@/lib/db";
+import { relayReadDirectory, relayReadLink, relayWriteDirectory, relayWriteLink, relayWriteMail } from "./relay.server";
 
 const CODE = z.string().regex(/^\d{4}$/);
 const DEVICE = z.string().regex(/^[a-zA-Z0-9_-]{8,64}$/);
@@ -197,6 +198,12 @@ async function handleRegister(
         msg.code,
         JSON.stringify({ enc: msg.publicJwk, sig: msg.signJwk }),
       ]);
+      await relayWriteDirectory(msg.code, {
+        username: msg.username,
+        deviceId: msg.deviceId,
+        publicJwk: msg.publicJwk,
+        signJwk: msg.signJwk,
+      });
       return json({ ok: true });
     }
     if (row.code === msg.code) return json({ error: "code" }, 409);
@@ -212,6 +219,12 @@ async function handleRegister(
     if (duplicate(error)) return json({ error: "username" }, 409);
     throw error;
   }
+  await relayWriteDirectory(msg.code, {
+    username: msg.username,
+    deviceId: msg.deviceId,
+    publicJwk: msg.publicJwk,
+    signJwk: msg.signJwk,
+  });
   return json({ ok: true });
 }
 
@@ -220,7 +233,9 @@ async function owns(sql: Sql, code: string, deviceId: string): Promise<boolean> 
     `SELECT device_id FROM nock_directory WHERE code = $1`,
     [code],
   );
-  return rows[0]?.device_id === deviceId;
+  if (rows[0]?.device_id === deviceId) return true;
+  const relay = await relayReadDirectory(code);
+  return relay?.deviceId === deviceId;
 }
 
 async function handleGet(url: URL): Promise<Response> {
@@ -236,7 +251,16 @@ async function handleGet(url: URL): Promise<Response> {
       [code.data],
     );
     const row = rows[0];
-    if (!row) return json({ error: "missing" }, 404);
+    if (!row) {
+      const relay = await relayReadDirectory(code.data);
+      if (!relay) return json({ error: "missing" }, 404);
+      return json({
+        code: code.data,
+        username: relay.username,
+        publicJwk: relay.publicJwk,
+        signJwk: relay.signJwk,
+      });
+    }
     await sql.query(`UPDATE nock_directory SET last_seen = now() WHERE code = $1`, [code.data]);
     let publicJwk: unknown = null;
     let signJwk: unknown = null;
@@ -292,7 +316,12 @@ async function handleGet(url: URL): Promise<Response> {
         )
       : await sql.query<{ payload: string }>(`SELECT payload FROM nock_link WHERE id = $1 AND expires_at > now()`, [id.data]);
     const row = rows[0];
-    if (!row) return json({ error: "missing" }, 404);
+    if (!row) {
+      if (!link.success) return json({ error: "missing" }, 404);
+      const payload = await relayReadLink(link.data);
+      if (!payload) return json({ error: "missing" }, 404);
+      return json({ payload });
+    }
     return json({ payload: row.payload });
   }
 
@@ -361,6 +390,7 @@ async function handlePost(request: Request): Promise<Response> {
        ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, expires_at = EXCLUDED.expires_at`,
       [msg.id, msg.payload],
     );
+    await relayWriteLink(msg.link, msg.payload);
     return json({ ok: true });
   }
 
@@ -404,6 +434,7 @@ async function handlePost(request: Request): Promise<Response> {
     msg.fromCode,
     JSON.stringify(msg.envelope),
   ]);
+  await relayWriteMail(msg.toCode, msg.envelope);
   return json({ ok: true });
 }
 
