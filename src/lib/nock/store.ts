@@ -86,6 +86,54 @@ function wipeStoredAccount() {
 
 const EMPTY: Vault = { contacts: [], messages: {}, calls: [], unread: {} };
 
+function uniqueContacts(list: Contact[]): Contact[] {
+  const map = new Map<string, Contact>();
+  for (const contact of list) {
+    const code = contact.code.replace(/\D/g, "").slice(0, 4);
+    if (code.length !== 4) continue;
+    const prev = map.get(code);
+    map.set(code, prev ? { ...prev, ...contact, code, publicJwk: contact.publicJwk ?? prev.publicJwk, signPublicJwk: contact.signPublicJwk ?? prev.signPublicJwk } : { ...contact, code });
+  }
+  return [...map.values()];
+}
+
+function uniqueMessages(all: Record<string, ChatMessage[]>): Record<string, ChatMessage[]> {
+  const out: Record<string, ChatMessage[]> = {};
+  for (const [raw, list] of Object.entries(all)) {
+    const code = raw.replace(/\D/g, "").slice(0, 4);
+    if (code.length !== 4 || !Array.isArray(list)) continue;
+    const seen = new Set<string>();
+    const next = out[code] ?? [];
+    for (const message of list) {
+      if (!message?.id || seen.has(message.id)) continue;
+      seen.add(message.id);
+      next.push(message);
+    }
+    out[code] = next;
+  }
+  return out;
+}
+
+function tidyVault(vault: Vault): Vault {
+  const messages = uniqueMessages(vault.messages ?? {});
+  const collapsed: Record<string, ChatMessage[]> = {};
+  for (const [code, list] of Object.entries(messages)) {
+    const next: ChatMessage[] = [];
+    for (const message of list) {
+      const prev = next[next.length - 1];
+      if (prev && prev.from === message.from && prev.text === message.text && Math.abs(prev.ts - message.ts) < 8000) continue;
+      next.push(message);
+    }
+    collapsed[code] = next;
+  }
+  return {
+    contacts: uniqueContacts(vault.contacts ?? []),
+    messages: collapsed,
+    calls: Array.isArray(vault.calls) ? vault.calls : [],
+    unread: vault.unread && typeof vault.unread === "object" ? vault.unread : {},
+  };
+}
+
 type Phase = "boot" | "onboard" | "unlock" | "upgrade" | "ready";
 
 type LockedAccount = { username: string; code: string; deviceLabel: string };
@@ -145,7 +193,7 @@ type State = {
   send: (text: string) => Promise<void>;
   receive: (env: WireEnvelope) => Promise<void>;
   setDirect: (code: string, on: boolean) => void;
-  startCall: (kind: CallKind) => void;
+  startCall: () => void;
   acceptCall: () => void;
   declineCall: () => void;
   setIncoming: (incoming: null | { code: string; name: string; kind: CallKind }) => void;
@@ -272,7 +320,10 @@ export async function buildIdentity(username: string): Promise<Identity | { erro
 
 export const useNock = create<State>((set, get) => {
   const commit = (partial: Partial<State>) => {
-    set(partial);
+    const next = { ...partial };
+    if (next.contacts) next.contacts = uniqueContacts(next.contacts);
+    if (next.messages) next.messages = uniqueMessages(next.messages);
+    set(next);
     const state = get();
     if (state.identity && state.phase === "ready") persist(state.identity, snapshot(state));
   };
@@ -331,7 +382,7 @@ export const useNock = create<State>((set, get) => {
               return;
             }
             if (!isV2(record)) {
-              const vault = await readLegacyVault(record);
+              const vault = tidyVault(await readLegacyVault(record));
               set({
                 phase: "upgrade",
                 identity: {
@@ -380,7 +431,7 @@ export const useNock = create<State>((set, get) => {
         vaultKey: secrets.vaultKey,
         createdAt: record.createdAt,
       };
-      const vault = await readVault(identity);
+      const vault = tidyVault(await readVault(identity));
       const installId = thisInstallId();
       if ((await fetchRevoke(identity.code, identity.deviceId, installId)) === true) {
         await dropRevoked({ code: identity.code, deviceId: identity.deviceId, installId });
@@ -548,7 +599,7 @@ export const useNock = create<State>((set, get) => {
       }
       await clearRevoke(identity.code, identity.deviceId, thisInstallId());
       void publishInstall(identity.code, identity.deviceId, thisInstallId(), thisInstallName());
-      const vault = await readVault(identity);
+      const vault = tidyVault(await readVault(identity));
       set({
         identity,
         locked: null,
@@ -635,6 +686,10 @@ export const useNock = create<State>((set, get) => {
       }
       try {
         const found = await lookupCode(code).catch(() => null);
+        if (get().contacts.some((c) => c.code === code)) {
+          get().openThread(code);
+          return null;
+        }
         const contact: Contact = {
           code,
           name: found?.username || `nock:${code}`,
@@ -803,27 +858,32 @@ export const useNock = create<State>((set, get) => {
 
     receive: async (env) => {
       const identity = get().identity;
-      if (!identity || env.fromCode === identity.code || env.v !== 2) return;
-      if (receiving.has(env.id)) return;
+      const code = (env.fromCode || "").replace(/\D/g, "").slice(0, 4);
+      if (!identity || code.length !== 4 || code === identity.code || env.v !== 2) return;
+      const body = `${code}:${env.iv}:${env.ct}`;
+      if (receiving.has(env.id) || receiving.has(body)) return;
       receiving.add(env.id);
+      receiving.add(body);
       if (!(await verifyEnvelope(env))) {
         receiving.delete(env.id);
+        receiving.delete(body);
         return;
       }
-      const existing = Object.values(get().messages).some((list) => list.some((m) => m.id === env.id));
-      if (existing) return;
-      let contacts = get().contacts;
-      const known = contacts.find((c) => c.code === env.fromCode);
+      const already = Object.values(get().messages).some((list) => list.some((m) => m.id === env.id));
+      if (already) return;
+      let contacts = uniqueContacts(get().contacts);
+      const known = contacts.find((c) => c.code === code);
       if (known?.kind === "mesh") return;
       if (known?.publicJwk && !sameKey(known.publicJwk, env.fromPub)) return;
       if (known?.signPublicJwk && !sameKey(known.signPublicJwk, env.signPub)) return;
       const text = await openText(identity, known?.publicJwk ?? env.fromPub, { iv: env.iv, ct: env.ct });
       if (!text) return;
-      if (!known) {
-        contacts = [
+      contacts = uniqueContacts(get().contacts);
+      if (!contacts.some((c) => c.code === code)) {
+        contacts = uniqueContacts([
           ...contacts,
           {
-            code: env.fromCode,
+            code,
             name: env.fromName,
             about: "Reached you with your code",
             kind: "direct",
@@ -831,35 +891,39 @@ export const useNock = create<State>((set, get) => {
             publicJwk: env.fromPub,
             signPublicJwk: env.signPub,
           },
-        ];
+        ]);
       }
-      const list = get().messages[env.fromCode] ?? [];
+      const list = get().messages[code] ?? [];
+      if (list.some((m) => m.id === env.id)) return;
+      const ts = env.ts || Date.now();
+      const last = list[list.length - 1];
+      if (last && last.from === "them" && last.text === text && Math.abs(last.ts - ts) < 5000) return;
       const unread =
-        get().thread === env.fromCode ? get().unread : { ...get().unread, [env.fromCode]: (get().unread[env.fromCode] ?? 0) + 1 };
+        get().thread === code ? get().unread : { ...get().unread, [code]: (get().unread[code] ?? 0) + 1 };
       commit({
         contacts,
         unread,
         messages: {
           ...get().messages,
-          [env.fromCode]: [...list, { id: env.id, from: "them", text, ts: env.ts || Date.now(), delivery: "sealed" }],
+          [code]: [...list, { id: env.id, from: "them", text, ts, delivery: "sealed" }],
         },
       });
     },
 
     setDirect: (code, on) => set({ direct: { ...get().direct, [code]: on } }),
 
-    startCall: (kind) => {
+    startCall: () => {
       const code = get().thread;
       const contact = get().contacts.find((c) => c.code === code);
-      if (!contact) return;
-      set({ call: { code: contact.code, name: contact.name, kind, startedAt: Date.now() }, incoming: null, remoteStream: null });
+      if (!contact || contact.kind === "mesh") return;
+      set({ call: { code: contact.code, name: contact.name, kind: "voice", startedAt: Date.now() }, incoming: null, remoteStream: null });
     },
 
     acceptCall: () => {
       const incoming = get().incoming;
       if (!incoming) return;
       set({
-        call: { code: incoming.code, name: incoming.name, kind: incoming.kind, startedAt: Date.now() },
+        call: { code: incoming.code, name: incoming.name, kind: "voice", startedAt: Date.now() },
         incoming: null,
         remoteStream: get().remoteStream,
         thread: incoming.code,

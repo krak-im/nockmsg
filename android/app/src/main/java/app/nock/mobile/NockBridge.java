@@ -125,9 +125,16 @@ public class NockBridge {
         return true;
     }
 
-    private int localBuild() {
+    void preferBundledShell() {
+        int bundled = bundledBuild();
         int saved = activity.getSharedPreferences("nock", 0).getInt("shell-build", 0);
-        if (saved > 0) return saved;
+        if (bundled > saved) {
+            deleteTree(new File(activity.getFilesDir(), "www"));
+            activity.getSharedPreferences("nock", 0).edit().putInt("shell-build", bundled).putString("shell-version", "2.1.2").apply();
+        }
+    }
+
+    private int bundledBuild() {
         try {
             InputStream in = activity.getAssets().open("www/shell-build.txt");
             String text = read(in).trim();
@@ -135,6 +142,10 @@ public class NockBridge {
         } catch (Exception error) {
             return 0;
         }
+    }
+
+    private int localBuild() {
+        return Math.max(activity.getSharedPreferences("nock", 0).getInt("shell-build", 0), bundledBuild());
     }
 
     private JSONObject fetchJson(String path) {

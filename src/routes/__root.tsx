@@ -14,7 +14,7 @@ export const Route = createRootRoute({
       {
         name: "description",
         content:
-          "Private messages, voice, and video. No phone number — a username, a device key, and a permanent 4-digit code.",
+          "Private messages and voice. No phone number — a username, a device key, and a permanent 4-digit code.",
       },
       { name: "theme-color", content: "#121412" },
     ],

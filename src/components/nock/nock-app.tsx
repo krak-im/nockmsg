@@ -14,11 +14,9 @@ import {
   Trash2,
   UserRound,
   Users,
-  Video,
-  VideoOff,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { ensureOutbound, setCallMedia, signalCall, startMesh } from "@/lib/nock/live";
+import { ensureOutbound, openCall, setCallMedia, signalCall, startMesh } from "@/lib/nock/live";
 import { MESH_LIST } from "@/lib/nock/peers";
 import { formatLinkCode } from "@/lib/nock/crypto";
 import { dropInstall, readInstalls, rememberInstall, thisInstallId, thisInstallName, type LinkedInstall } from "@/lib/nock/installs";
@@ -111,14 +109,14 @@ function AndroidInstall({ detail = false }: { detail?: boolean }) {
     <section className={detail ? "nock-apk mt-3 rounded-3xl bg-surface p-4" : "nock-apk flex flex-col gap-2"}>
       {detail ? (
         <>
-          <p className="text-sm text-subtle">Android · version 2.1.1</p>
+          <p className="text-sm text-subtle">Android · version 2.1.2</p>
           <p className="mt-2 text-sm text-muted">
             The phone opens this same Nock. It does not ask for an address. Use a link code if it should share this
             device key.
           </p>
         </>
       ) : (
-        <p className="text-center text-xs text-subtle">Android · version 2.1.1</p>
+        <p className="text-center text-xs text-subtle">Android · version 2.1.2</p>
       )}
       <a
         className={
@@ -475,8 +473,13 @@ function Chats() {
   const [query, setQuery] = useState("");
   const rows = useMemo(() => {
     const needle = query.trim().toLowerCase();
+    const seen = new Set<string>();
     return contacts
-      .filter((c) => (messages[c.code]?.length ?? 0) > 0)
+      .filter((c) => {
+        if (seen.has(c.code)) return false;
+        seen.add(c.code);
+        return (messages[c.code]?.length ?? 0) > 0;
+      })
       .filter((c) => !needle || (c.name || "").toLowerCase().includes(needle) || c.code.includes(needle))
       .slice()
       .sort((a, b) => (lastOf(messages[b.code])?.ts ?? 0) - (lastOf(messages[a.code])?.ts ?? 0));
@@ -606,12 +609,11 @@ function Thread() {
             <span className="truncate">{transport}</span>
           </p>
         </div>
-        <Button variant="quiet" size="icon" aria-label="Voice call" onClick={() => startCall("voice")}>
-          <Phone className="size-5" strokeWidth={1.75} />
-        </Button>
-        <Button variant="quiet" size="icon" aria-label="Video call" onClick={() => startCall("video")}>
-          <Video className="size-5" strokeWidth={1.75} />
-        </Button>
+        {contact.kind === "direct" && (
+          <Button variant="quiet" size="icon" aria-label="Voice call" onClick={() => startCall()}>
+            <Phone className="size-5" strokeWidth={1.75} />
+          </Button>
+        )}
       </header>
       <div ref={scroller} className="scroll min-h-0 flex-1 overflow-y-auto px-4 py-4">
         {messages.length === 0 && (
@@ -717,7 +719,7 @@ function Calls() {
           <div className="px-3 pt-8">
             <h2 className="font-display text-3xl tracking-tight">No calls yet</h2>
             <p className="mt-3 max-w-xs text-muted">
-              Open a chat and start voice or video. It uses the mic and camera here — not a phone line.
+              Open a chat and tap the phone. It uses this device's microphone, not a phone line.
             </p>
           </div>
         ) : (
@@ -730,12 +732,12 @@ function Calls() {
                   className="press flex w-full items-center gap-3 rounded-2xl px-2 py-3 text-left hover:bg-surface"
                 >
                   <span className="grid size-11 place-items-center rounded-full bg-elevated text-fg">
-                    {call.kind === "video" ? <Video className="size-5" /> : <Phone className="size-5" />}
+                    <Phone className="size-5" />
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="block truncate font-medium">{call.name}</span>
                     <span className="text-sm text-muted">
-                      {call.kind === "video" ? "Video" : "Voice"} · {clock(call.durationSec)}
+                      Voice · {clock(call.durationSec)}
                     </span>
                   </span>
                   <span className="text-xs text-subtle tabular-nums">{shortWhen(call.startedAt)}</span>
@@ -757,7 +759,7 @@ function People() {
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const saved = contacts.filter((person) => person.kind === "direct");
+  const saved = contacts.filter((person, index) => person.kind === "direct" && contacts.findIndex((row) => row.code === person.code) === index);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -1252,7 +1254,7 @@ function You() {
           <li>Each message is signed. A saved contact's key is pinned, so a lookalike cannot take their place.</li>
           <li>Text is AES-GCM. The relay only stores ciphertext, if a direct link is down.</li>
           <li>Chats on this device are sealed with a random key that lives inside the same wrap.</li>
-          <li>Voice and video use the direct line when it is up. They are not sealed the way a message is.</li>
+          <li>Voice uses the direct line when it is up. It is not sealed the way a message is.</li>
         </ul>
         <Button variant="ghost" className="mt-4" onClick={() => void checkSeal()}>
           {sealOk === null ? "Check the seal" : sealOk ? "Seal holds" : "Seal failed"}
@@ -1269,16 +1271,12 @@ function You() {
 
 function CallScreen() {
   const call = useNock((s) => s.call);
-  const kind = call?.kind;
   const contactKind = useNock((s) => s.contacts.find((c) => c.code === call?.code)?.kind);
   const endCall = useNock((s) => s.endCall);
   const [elapsed, setElapsed] = useState(0);
   const [muted, setMuted] = useState(false);
-  const [camOn, setCamOn] = useState(kind === "video");
   const [mediaNote, setMediaNote] = useState<string | null>(null);
   const remoteStream = useNock((s) => s.remoteStream);
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const remoteRef = useRef<HTMLVideoElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
   const barsRef = useRef<HTMLDivElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -1291,11 +1289,6 @@ function CallScreen() {
   }, [muted]);
 
   useEffect(() => {
-    const video = streamRef.current?.getVideoTracks()[0];
-    if (video) video.enabled = camOn;
-  }, [camOn]);
-
-  useEffect(() => {
     if (!call) return;
     const started = call.startedAt;
     const id = window.setInterval(() => setElapsed(Math.max(0, Math.round((Date.now() - started) / 1000))), 500);
@@ -1304,103 +1297,86 @@ function CallScreen() {
 
   useEffect(() => {
     const code = call?.code;
-    const callKind = call?.kind;
-    if (!code || !callKind) return;
+    if (!code) return;
     let dead = false;
+    let started = false;
     let ctx: AudioContext | null = null;
     let raf = 0;
-    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    signalCall(code, callKind);
-    void (async () => {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          audio: true,
-          video: callKind === "video",
-        });
-        if (dead) {
-          stream.getTracks().forEach((track) => track.stop());
-          return;
-        }
-        streamRef.current = stream;
-        const audio = stream.getAudioTracks()[0];
-        if (audio) audio.enabled = !mutedRef.current;
-        if (videoRef.current) videoRef.current.srcObject = stream;
-        setCallMedia(code, stream);
-        if (!audio || reduced) return;
-        ctx = new AudioContext();
-        const src = ctx.createMediaStreamSource(stream);
-        const analyser = ctx.createAnalyser();
-        analyser.fftSize = 256;
-        src.connect(analyser);
-        const data = new Uint8Array(analyser.frequencyBinCount);
-        const tick = () => {
-          analyser.getByteFrequencyData(data);
-          let sum = 0;
-          for (let i = 0; i < data.length; i += 1) sum += data[i] ?? 0;
-          const level = sum / data.length / 255;
-          const bars = barsRef.current?.children;
-          if (bars) {
-            for (let i = 0; i < bars.length; i += 1) {
-              const wobble = 0.25 + ((i % 3) + 1) * 0.12;
-              const h = mutedRef.current ? 0.18 : Math.min(1, 0.2 + level * wobble * 3.2);
-              (bars[i] as HTMLElement).style.transform = `scaleY(${h})`;
-            }
+    const timer = window.setTimeout(() => {
+      if (dead) return;
+      started = true;
+      const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      openCall(code);
+      signalCall(code, "voice");
+      void (async () => {
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+          if (dead) {
+            stream.getTracks().forEach((track) => track.stop());
+            return;
           }
-          raf = requestAnimationFrame(tick);
-        };
-        tick();
-      } catch {
-        if (!dead) {
-          signalCall(code, callKind);
-          setMediaNote("Mic and camera stayed off. The other person still sees the call.");
+          streamRef.current = stream;
+          const audio = stream.getAudioTracks()[0];
+          if (audio) audio.enabled = !mutedRef.current;
+          setCallMedia(code, stream);
+          if (!audio || reduced) return;
+          ctx = new AudioContext();
+          const src = ctx.createMediaStreamSource(stream);
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 256;
+          src.connect(analyser);
+          const data = new Uint8Array(analyser.frequencyBinCount);
+          const tick = () => {
+            analyser.getByteFrequencyData(data);
+            let sum = 0;
+            for (let i = 0; i < data.length; i += 1) sum += data[i] ?? 0;
+            const level = sum / data.length / 255;
+            const bars = barsRef.current?.children;
+            if (bars) {
+              for (let i = 0; i < bars.length; i += 1) {
+                const wobble = 0.25 + ((i % 3) + 1) * 0.12;
+                const h = mutedRef.current ? 0.18 : Math.min(1, 0.2 + level * wobble * 3.2);
+                (bars[i] as HTMLElement).style.transform = `scaleY(${h})`;
+              }
+            }
+            raf = requestAnimationFrame(tick);
+          };
+          tick();
+        } catch {
+          if (!dead) setMediaNote("The microphone stayed off. The other person can still hear if their side is up.");
         }
-      }
-    })();
+      })();
+    }, 60);
     return () => {
       dead = true;
+      window.clearTimeout(timer);
       cancelAnimationFrame(raf);
       void ctx?.close();
-      setCallMedia(code, null);
-      signalCall(code, "end");
       streamRef.current?.getTracks().forEach((track) => track.stop());
       streamRef.current = null;
+      if (!started) return;
+      setCallMedia(code, null);
+      signalCall(code, "end");
     };
-  }, [call?.code, call?.kind]);
-
-  const video = call?.kind === "video";
+  }, [call?.code]);
 
   useEffect(() => {
-    const el = video ? remoteRef.current : audioRef.current;
-    if (el) el.srcObject = remoteStream;
-  }, [remoteStream, video]);
+    const el = audioRef.current;
+    if (!el) return;
+    el.srcObject = remoteStream;
+    if (remoteStream) void el.play().catch(() => undefined);
+  }, [remoteStream]);
 
   if (!call) return null;
   const live = Boolean(remoteStream);
 
   return (
     <div className="relative flex h-full flex-col bg-field">
-      {video && (
-        <video
-          ref={remoteRef}
-          autoPlay
-          playsInline
-          className={cn("absolute inset-0 h-full w-full object-cover", !live && "opacity-0")}
-        />
-      )}
-      {video && (
-        <video
-          ref={videoRef}
-          autoPlay
-          playsInline
-          muted
-          className={cn("absolute right-4 bottom-36 z-10 h-40 w-28 rounded-2xl bg-elevated object-cover", !camOn && "opacity-0")}
-        />
-      )}
-      {!video && <audio ref={audioRef} autoPlay />}
-      <div className={cn("relative flex flex-1 flex-col items-center justify-center px-6 text-center", video && live && "bg-black/35")}>
+      <audio ref={audioRef} autoPlay />
+      <div className="relative flex flex-1 flex-col items-center justify-center px-6 text-center">
         <Avatar name={call.name} className="size-24 text-2xl" />
         <h1 className="mt-5 font-display text-4xl tracking-tight">{call.name}</h1>
-        <p className="mt-2 text-sm text-muted">{video ? "Video" : "Voice"} · {live ? "live" : "ringing"}</p>
+        <p className="mt-2 text-sm text-muted">Voice · {live ? "live" : "ringing"}</p>
         <p className="mt-6 font-mono text-3xl tabular-nums">{clock(elapsed)}</p>
         <div ref={barsRef} className="mt-8 flex h-16 items-center gap-1.5" aria-hidden="true">
           {Array.from({ length: 7 }).map((_, index) => (
@@ -1408,7 +1384,6 @@ function CallScreen() {
           ))}
         </div>
         {mediaNote && <p className="mt-6 max-w-xs text-sm text-subtle">{mediaNote}</p>}
-        {video && !camOn && <p className="mt-4 text-sm text-subtle">Camera off</p>}
         {contactKind === "mesh" && (
           <p className="mt-6 max-w-xs text-sm text-subtle">
             {call.name.split(" ")[0]} is on the local mesh. A second device on your code completes a live pair.
@@ -1426,18 +1401,6 @@ function CallScreen() {
         >
           {muted ? <MicOff className="size-5" /> : <Mic className="size-5" />}
         </Button>
-        {video && (
-          <Button
-            variant="ghost"
-            size="icon"
-            className="size-14"
-            aria-pressed={!camOn}
-            aria-label={camOn ? "Turn camera off" : "Turn camera on"}
-            onClick={() => setCamOn((value) => !value)}
-          >
-            {camOn ? <Video className="size-5" /> : <VideoOff className="size-5" />}
-          </Button>
-        )}
         <Button variant="danger" size="icon" className="size-14" aria-label="End call" onClick={endCall}>
           <PhoneOff className="size-5" />
         </Button>
@@ -1514,7 +1477,7 @@ function IncomingCall() {
   return (
     <div className="mx-3 mt-3 flex items-center justify-between gap-3 rounded-2xl bg-surface px-4 py-3">
       <p className="min-w-0 truncate text-sm">
-        {incoming.name} · {incoming.kind === "video" ? "video" : "voice"}
+        {incoming.name} · voice
       </p>
       <div className="flex shrink-0 gap-2">
         <Button
@@ -1751,7 +1714,7 @@ export function NockApp() {
           return;
         }
         if (state.call?.code === code) return;
-        state.setIncoming({ code, name, kind });
+        state.setIncoming({ code, name, kind: "voice" });
       },
       onRemoteStream: (code, stream) => useNock.getState().setRemoteStream(code, stream),
       onPump: () => {

@@ -21,10 +21,12 @@ let hooks: Hooks | null = null;
 let activeIdentity: Identity | null = null;
 let since = 0;
 const seenRelay = new Set<string>();
+const seenBody = new Set<string>();
 let seenRing = "";
 let pollTimer: ReturnType<typeof setTimeout> | null = null;
 let stopped = true;
 const remoteStreams = new Map<string, MediaStream>();
+const callRooms = new Map<string, P2PRoom>();
 
 function isEnvelope(value: unknown): value is WireEnvelope {
   if (!value || typeof value !== "object") return false;
@@ -107,15 +109,26 @@ async function pullInbox(identity: Identity) {
       const body = (await res.json()) as { messages?: { id: number; envelope: unknown }[] };
       for (const row of body.messages ?? []) {
         since = Math.max(since, Number(row.id) || 0);
-        if (isEnvelope(row.envelope)) hooks?.onEnvelope(row.envelope);
+        if (isEnvelope(row.envelope)) {
+          seenRelay.add(row.envelope.id);
+          seenBody.add(`${row.envelope.fromCode}:${row.envelope.iv}:${row.envelope.ct}`);
+          hooks?.onEnvelope(row.envelope);
+        }
       }
     }
   } catch {
     // The site inbox can miss mail when instances do not share memory. The public mailbox is the fallback.
   }
   for (const envelope of await relayLoadMail(identity.code)) {
-    if (!isEnvelope(envelope) || seenRelay.has(envelope.id)) continue;
+    if (!isEnvelope(envelope)) continue;
+    const body = `${envelope.fromCode}:${envelope.iv}:${envelope.ct}`;
+    if (seenRelay.has(envelope.id) || seenBody.has(body)) {
+      seenRelay.add(envelope.id);
+      seenBody.add(body);
+      continue;
+    }
     seenRelay.add(envelope.id);
+    seenBody.add(body);
     hooks?.onEnvelope(envelope);
   }
   const ring = await relayLoadRing(identity.code);
@@ -187,6 +200,8 @@ export function stopMesh() {
   pollTimer = null;
   link?.inbox.close();
   link?.outbounds.forEach((room) => room.close());
+  callRooms.forEach((room) => room.close());
+  callRooms.clear();
   link = null;
   hooks = null;
   activeIdentity = null;
@@ -369,9 +384,41 @@ export async function fetchLink(link: string): Promise<string | null> {
   }
 }
 
+function callRoomId(a: string, b: string): string {
+  return `k${[a, b].sort().join("")}`;
+}
+
+function ensureCallRoom(code: string): P2PRoom | null {
+  if (!activeIdentity || stopped) return null;
+  const id = callRoomId(activeIdentity.code, code);
+  const existing = callRooms.get(id);
+  if (existing) return existing;
+  const mine = activeIdentity;
+  const room = new P2PRoom({
+    room: id,
+    selfId: mine.deviceId,
+    name: mine.username,
+    onTrack: (_peer, remote) => hooks?.onRemoteStream?.(code, remote),
+  });
+  void room.join();
+  callRooms.set(id, room);
+  return room;
+}
+
+export function openCall(code: string): void {
+  ensureCallRoom(code);
+}
+
 export function setCallMedia(code: string, stream: MediaStream | null): void {
-  ensureOutbound(code);
-  link?.outbounds.get(code)?.setLocalStream(stream);
+  if (!activeIdentity) return;
+  if (!stream) {
+    const existing = callRooms.get(callRoomId(activeIdentity.code, code));
+    existing?.setLocalStream(null);
+    existing?.close();
+    callRooms.delete(callRoomId(activeIdentity.code, code));
+    return;
+  }
+  ensureCallRoom(code)?.setLocalStream(stream);
 }
 
 export function signalCall(code: string, kind: "voice" | "video" | "end"): void {

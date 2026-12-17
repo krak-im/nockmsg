@@ -84,12 +84,13 @@ public class MainActivity extends Activity {
         settings.setDomStorageEnabled(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
         String agent = WebSettings.getDefaultUserAgent(this).replace("; wv", "");
-        settings.setUserAgentString(agent + " NockAndroid/2.1.0");
+        settings.setUserAgentString(agent + " NockAndroid/2.1.2");
         CookieManager cookies = CookieManager.getInstance();
         cookies.setAcceptCookie(true);
         cookies.setAcceptThirdPartyCookies(webView, true);
         origin = bakedOrigin();
         bridge = new NockBridge(this, origin);
+        bridge.preferBundledShell();
         webView.addJavascriptInterface(bridge, "NockBridge");
         webView.setWebViewClient(new WebViewClient() {
             @Override
