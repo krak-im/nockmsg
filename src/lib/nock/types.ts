@@ -44,6 +44,7 @@ export type ChatMessage = {
   fileName?: string;
   fileMime?: string;
   wire?: string;
+  sender?: string;
 };
 
 export type Group = {

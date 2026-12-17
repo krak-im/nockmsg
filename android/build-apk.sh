@@ -16,7 +16,7 @@ INDEX="$APP/src/main/assets/www/index.html"
 if ! grep -q 'NOCK_SITE_ORIGIN' "$INDEX"; then
   sed -i 's|</body>|<script>const BAKED = "NOCK_SITE_ORIGIN";</script></body>|' "$INDEX"
 fi
-printf '34\n' > "$APP/src/main/assets/www/shell-build.txt"
+printf '35\n' > "$APP/src/main/assets/www/shell-build.txt"
 
 "$BT/aapt2" compile --dir "$APP/res" -o "$OUT/compiled.zip"
 "$BT/aapt2" link \
@@ -83,12 +83,12 @@ import { apkForOrigin, previewOrigin } from "/workspace/scripts/stamp-android-ap
 const origin = previewOrigin();
 const stamped = origin ? apkForOrigin(origin) : "";
 if (!origin || !stamped) {
-  copyFileSync("/workspace/artifacts/Nock.apk", "/workspace/public/nock-2.1.4.apk");
+  copyFileSync("/workspace/artifacts/Nock.apk", "/workspace/public/nock-2.1.5.apk");
   console.log("WROTE unsigned site into the template only");
   process.exit(0);
 }
 copyFileSync(stamped, "/workspace/public/nock.apk");
-copyFileSync(stamped, "/workspace/public/nock-2.1.4.apk");
+copyFileSync(stamped, "/workspace/public/nock-2.1.5.apk");
 copyFileSync(stamped, "/workspace/nock.apk");
 console.log("STAMPED", origin);
 EOF
@@ -110,7 +110,7 @@ const walk = (dir) => {
 walk(root);
 writeFileSync(
   path.join(root, "version.json"),
-  JSON.stringify({ build: 34, version: "2.1.4", files: files.filter((name) => name !== "version.json") }),
+  JSON.stringify({ build: 35, version: "2.1.5", files: files.filter((name) => name !== "version.json") }),
 );
 console.log("SHELL", files.length);
 EOF

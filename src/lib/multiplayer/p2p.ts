@@ -72,6 +72,9 @@ interface PeerSlot {
   terminal?: boolean;
   /** One-shot: pc was already recreated to absorb a failing remote offer. */
   recreatedForOffer?: boolean;
+  /** Voice m-line, created before the first offer so both sides can send. */
+  audio?: RTCRtpTransceiver;
+  audioWaits?: number;
   info: PeerInfo;
   pingSentAt?: number;
 }
@@ -321,10 +324,12 @@ export class P2PRoom {
     };
     pc.ondatachannel = (e) => this.attachChannel(slot, e.channel);
     pc.ontrack = (event) => {
-      const stream = event.streams[0] ?? new MediaStream([event.track]);
+      const track = event.track;
+      const stream = event.streams[0] ?? new MediaStream([track]);
       this.opts.onTrack?.(peerId, stream);
+      track.onunmute = () => this.opts.onTrack?.(peerId, stream);
     };
-    if (this.localStream) this.applyStream(slot);
+    this.applyStream(slot);
 
     if (initiator) {
       // Creating the channels triggers negotiationneeded → the offer.
@@ -386,17 +391,37 @@ export class P2PRoom {
   }
 
   private applyStream(slot: PeerSlot): void {
-    const stream = this.localStream;
-    const senders = slot.pc.getSenders().filter((sender) => sender.track);
-    if (!stream) {
-      for (const sender of senders) slot.pc.removeTrack(sender);
+    const track = this.localStream?.getAudioTracks()[0] ?? null;
+    if (!slot.audio) slot.audio = slot.pc.addTransceiver("audio", { direction: "sendrecv" });
+    slot.audio.direction = "sendrecv";
+    void slot.audio.sender.replaceTrack(track).then(() => {
+      if (track) this.pushAudio(slot, 0);
+    });
+  }
+
+  /** The other mic often arrives after the first offer. Send it again until the line accepts it. */
+  private pushAudio(slot: PeerSlot, attempt: number): void {
+    if (this.closed || attempt > 3 || !slot.audio?.sender.track) return;
+    if (slot.pc.signalingState !== "stable" || !slot.pc.currentRemoteDescription) {
+      slot.audioWaits = (slot.audioWaits ?? 0) + 1;
+      if (slot.audioWaits > 30) return;
+      window.setTimeout(() => this.pushAudio(slot, attempt), 300);
       return;
     }
-    for (const track of stream.getTracks()) {
-      const existing = senders.find((sender) => sender.track?.kind === track.kind);
-      if (existing) void existing.replaceTrack(track);
-      else slot.pc.addTrack(track, stream);
-    }
+    slot.audioWaits = 0;
+    void (async () => {
+      try {
+        slot.makingOffer = true;
+        if (slot.audio) slot.audio.direction = "sendrecv";
+        await slot.pc.setLocalDescription();
+        if (slot.pc.localDescription) await this.sendSignal(slot.info.id, "offer", slot.pc.localDescription.toJSON());
+      } catch {
+        // The next attempt below covers a glare or a lost offer.
+      } finally {
+        slot.makingOffer = false;
+        window.setTimeout(() => this.pushAudio(slot, attempt + 1), 700);
+      }
+    })();
   }
 
   /** Apply buffered ICE candidates once a remote description is in place. */

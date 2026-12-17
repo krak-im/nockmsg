@@ -31,7 +31,7 @@ async function relayFetch(key: string, init?: RequestInit): Promise<Response | n
   try {
     return await fetch(`${RELAY}/${encodeURIComponent(key)}`, {
       ...init,
-      headers: { "user-agent": "NockSite/2.1.4", ...(init?.headers ?? {}) },
+      headers: { "user-agent": "NockSite/2.1.5", ...(init?.headers ?? {}) },
     });
   } catch {
     return null;

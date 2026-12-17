@@ -951,6 +951,7 @@ export const useNock = create<State>((set, get) => {
         ts: Date.now(),
         delivery: localOnly ? "device" : "pending",
         wire,
+        sender: group ? identity.username : undefined,
       };
       commit({ messages: { ...get().messages, [code]: [...(get().messages[code] ?? []), message] } });
       if (localOnly && contact) {
@@ -1002,6 +1003,7 @@ export const useNock = create<State>((set, get) => {
         ts: Date.now(),
         delivery: "pending",
         wire,
+        sender: group ? identity.username : undefined,
       };
       commit({ messages: { ...get().messages, [code]: [...(get().messages[code] ?? []), message] } });
       const people = threadTargets(code, get().contacts, get().groups);
@@ -1045,6 +1047,7 @@ export const useNock = create<State>((set, get) => {
         fileMime: packed.mime,
         ts: Date.now(),
         delivery: "pending",
+        sender: group ? identity.username : undefined,
       };
       commit({ messages: { ...get().messages, [code]: [...(get().messages[code] ?? []), message] } });
       const people = threadTargets(code, get().contacts, get().groups);
@@ -1172,6 +1175,7 @@ export const useNock = create<State>((set, get) => {
                 fileMime: parsed.mime,
                 ts,
                 delivery: "sealed",
+                sender: env.fromName,
               },
             ],
           },
@@ -1188,8 +1192,8 @@ export const useNock = create<State>((set, get) => {
       const unread = get().thread === thread ? get().unread : { ...get().unread, [thread]: (get().unread[thread] ?? 0) + 1 };
       const message: ChatMessage =
         parsed?.kind === "gif"
-          ? { id: env.id, from: "them", text: "GIF", kind: "gif", gif: { url: parsed.url, w: parsed.w, h: parsed.h }, ts, delivery: "sealed" }
-          : { id: env.id, from: "them", text: display, ts, delivery: "sealed" };
+          ? { id: env.id, from: "them", text: "GIF", kind: "gif", gif: { url: parsed.url, w: parsed.w, h: parsed.h }, ts, delivery: "sealed", sender: parsed.group ? env.fromName : undefined }
+          : { id: env.id, from: "them", text: display, ts, delivery: "sealed", sender: parsed?.group ? env.fromName : undefined };
       commit({
         contacts,
         groups,

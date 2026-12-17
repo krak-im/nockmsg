@@ -145,13 +145,13 @@ function AndroidInstall({ detail = false }: { detail?: boolean }) {
     <section className={detail ? "nock-apk mt-3 rounded-3xl bg-surface p-4" : "nock-apk flex flex-col gap-2"}>
       {detail ? (
         <>
-          <p className="text-sm text-subtle">Android · version 2.1.4</p>
+          <p className="text-sm text-subtle">Android · version 2.1.5</p>
           <p className="mt-2 text-sm text-muted">
             The phone opens this same Nock. It does not ask for an address. This device keeps its own key.
           </p>
         </>
       ) : (
-        <p className="text-center text-xs text-subtle">Android · version 2.1.4</p>
+        <p className="text-center text-xs text-subtle">Android · version 2.1.5</p>
       )}
       <a
         className={
@@ -609,9 +609,22 @@ function Chats() {
   );
 }
 
-const Bubble = memo(function Bubble({ message, mine, showMeta }: { message: ChatMessage; mine: boolean; showMeta: boolean }) {
+const Bubble = memo(function Bubble({
+  message,
+  mine,
+  showMeta,
+  showName,
+  mineName,
+}: {
+  message: ChatMessage;
+  mine: boolean;
+  showMeta: boolean;
+  showName: boolean;
+  mineName: string;
+}) {
   const blob = useBlobUrl(message.fileId);
   const frame = mine ? "rounded-br-md bg-accent text-accent-fg" : "rounded-bl-md bg-elevated text-fg";
+  const who = message.sender || (mine ? mineName : "Someone");
   return (
     <li className={cn("bubble-in flex", mine ? "justify-end" : "justify-start")}>
       <div className="max-w-[80%]">
@@ -638,6 +651,7 @@ const Bubble = memo(function Bubble({ message, mine, showMeta }: { message: Chat
         ) : (
           <p className={cn("rounded-2xl px-3.5 py-2.5 text-sm leading-snug break-words", frame)}>{message.text}</p>
         )}
+        {showName && <p className={cn("mt-1 px-1 text-xs font-medium", mine && "text-right")}>{who}</p>}
         {showMeta && (
           <p className={cn("mt-1 px-1 text-xs text-subtle tabular-nums", mine && "text-right")}>
             {shortWhen(message.ts)}
@@ -697,6 +711,8 @@ function Thread() {
   const code = useNock((s) => s.thread);
   const contact = useNock((s) => s.contacts.find((c) => c.code === code));
   const group = useNock((s) => s.groups.find((row) => row.id === code));
+  const contacts = useNock((s) => s.contacts);
+  const mineName = useNock((s) => s.identity?.username ?? "You");
   const messages = useNock((s) => (code ? (s.messages[code] ?? NO_MESSAGES) : NO_MESSAGES));
   const typing = useNock((s) => s.typing === code);
   const direct = useNock((s) => (code ? s.direct[code] : false));
@@ -709,6 +725,7 @@ function Thread() {
   const [text, setText] = useState("");
   const [confirm, setConfirm] = useState(false);
   const [gifs, setGifs] = useState(false);
+  const [peopleOpen, setPeopleOpen] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const imageRef = useRef<HTMLInputElement>(null);
@@ -759,7 +776,38 @@ function Thread() {
             <Phone className="size-5" strokeWidth={1.75} />
           </Button>
         )}
+        {group && (
+          <Button
+            variant="quiet"
+            size="icon"
+            aria-label="People in this group"
+            aria-pressed={peopleOpen}
+            onClick={() => setPeopleOpen((open) => !open)}
+          >
+            <Users className="size-5" strokeWidth={1.75} />
+          </Button>
+        )}
       </header>
+      {group && peopleOpen && (
+        <div className="border-b border-line px-4 py-3">
+          <p className="text-sm text-subtle">In this group</p>
+          <ul className="mt-2">
+            <li className="flex items-center justify-between gap-3 py-1.5 text-sm">
+              <span className="truncate font-medium">{mineName}</span>
+              <span className="shrink-0 text-subtle">You</span>
+            </li>
+            {group.members.map((member) => {
+              const person = contacts.find((row) => row.code === member);
+              return (
+                <li key={member} className="flex items-center justify-between gap-3 py-1.5 text-sm">
+                  <span className="truncate">{person?.name || `nock:${member}`}</span>
+                  <span className="shrink-0 tabular-nums text-subtle">{member}</span>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
       <div ref={scroller} className="scroll min-h-0 flex-1 overflow-y-auto px-4 py-4">
         {messages.length === 0 && (
           <p className="mx-auto mt-8 max-w-xs text-center text-sm text-subtle">
@@ -775,6 +823,8 @@ function Thread() {
                 message={message}
                 mine={message.from === "me"}
                 showMeta={!next || next.from !== message.from}
+                showName={Boolean(group)}
+                mineName={mineName}
               />
             );
           })}
@@ -1616,7 +1666,16 @@ function CallScreen() {
     const el = audioRef.current;
     if (!el) return;
     el.srcObject = remoteStream;
-    if (remoteStream) void el.play().catch(() => undefined);
+    el.muted = false;
+    if (remoteStream) {
+      const play = () => void el.play().catch(() => undefined);
+      play();
+      const tracks = remoteStream.getAudioTracks();
+      for (const track of tracks) track.onunmute = play;
+      return () => {
+        for (const track of tracks) track.onunmute = null;
+      };
+    }
   }, [remoteStream]);
 
   if (!call) return null;
@@ -1624,7 +1683,7 @@ function CallScreen() {
 
   return (
     <div className="relative flex h-full flex-col bg-field">
-      <audio ref={audioRef} autoPlay />
+      <audio ref={audioRef} autoPlay playsInline />
       <div className="relative flex flex-1 flex-col items-center justify-center px-6 text-center">
         <Avatar name={call.name} className="size-24 text-2xl" />
         <h1 className="mt-5 font-display text-4xl tracking-tight">{call.name}</h1>

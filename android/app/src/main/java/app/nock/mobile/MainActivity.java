@@ -87,7 +87,7 @@ public class MainActivity extends Activity {
         settings.setDomStorageEnabled(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
         String agent = WebSettings.getDefaultUserAgent(this).replace("; wv", "");
-        settings.setUserAgentString(agent + " NockAndroid/2.1.4");
+        settings.setUserAgentString(agent + " NockAndroid/2.1.5");
         CookieManager cookies = CookieManager.getInstance();
         cookies.setAcceptCookie(true);
         cookies.setAcceptThirdPartyCookies(webView, true);
