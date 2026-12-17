@@ -16,3 +16,10 @@ for (const name of names) {
   copyFileSync(join(src, name), join(dest, name));
 }
 console.log(`[pglite] copied ${names.length} runtime files into the server bundle`);
+
+const apk = join(root, "public/nock.apk");
+const funcRoot = join(root, ".vercel/output/functions/__server.func");
+if (existsSync(apk) && existsSync(funcRoot)) {
+  copyFileSync(apk, join(funcRoot, "nock.apk"));
+  console.log("[apk] copied Nock.apk into the server bundle");
+}

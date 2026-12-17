@@ -4,7 +4,13 @@ import { apkForOrigin, originFromRequest } from "../../../scripts/stamp-android-
 
 async function readApk(request: Request): Promise<Buffer | null> {
   const stamped = apkForOrigin(originFromRequest(request.url, request.headers));
-  const paths = stamped ? [stamped, "public/nock.apk", "nock.apk"] : ["public/nock.apk", "nock.apk"];
+  const paths = [
+    stamped,
+    "nock.apk",
+    "public/nock.apk",
+    ".vercel/output/static/nock.apk",
+    ".vercel/output/functions/__server.func/nock.apk",
+  ].filter((path): path is string => Boolean(path));
   for (const path of paths) {
     try {
       const info = await stat(path);

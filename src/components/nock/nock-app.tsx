@@ -126,11 +126,11 @@ function AndroidInstall({ detail = false }: { detail?: boolean }) {
             ? "press mt-4 inline-flex h-11 items-center justify-center rounded-full bg-accent px-5 text-sm font-medium text-accent-fg"
             : "press inline-flex h-11 w-full items-center justify-center rounded-full border border-line text-sm font-medium text-fg"
         }
-        href="/api/android"
+        href="/nock.apk"
         rel="noopener"
         onClick={(event) => {
           const site = encodeURIComponent(window.location.origin);
-          event.currentTarget.href = `/api/android?site=${site}`;
+          event.currentTarget.href = `/nock.apk?site=${site}`;
         }}
       >
         Download Nock.apk
