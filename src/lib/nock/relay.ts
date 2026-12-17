@@ -54,8 +54,10 @@ export async function relaySaveLink(code: string, payload: string): Promise<"ok"
   const raw = await get(`link-${code}`);
   if (raw) {
     try {
-      const row = JSON.parse(raw) as { exp?: number };
-      if (typeof row.exp === "number" && row.exp > Date.now()) return "collision";
+      const row = JSON.parse(raw) as { exp?: number; payload?: string };
+      if (typeof row.exp === "number" && row.exp > Date.now()) {
+        return row.payload === payload ? "ok" : "collision";
+      }
     } catch {
       return "collision";
     }
@@ -92,6 +94,30 @@ export async function relaySaveMail(toCode: string, envelope: WireEnvelope): Pro
   }
   if (rows.length > 40) rows = rows.slice(-40);
   return put(`box-${toCode}`, JSON.stringify(rows));
+}
+
+export type RelayRing = {
+  from: string;
+  name: string;
+  kind: "voice" | "video" | "end";
+  at: number;
+};
+
+export async function relaySaveRing(toCode: string, ring: RelayRing): Promise<boolean> {
+  return put(`ring-${toCode}`, JSON.stringify({ ...ring, exp: Date.now() + 45_000 }));
+}
+
+export async function relayLoadRing(toCode: string): Promise<RelayRing | null> {
+  const raw = await get(`ring-${toCode}`);
+  if (!raw) return null;
+  try {
+    const row = JSON.parse(raw) as RelayRing & { exp?: number };
+    if (typeof row.exp !== "number" || row.exp <= Date.now()) return null;
+    if (!/^\d{4}$/.test(row.from) || (row.kind !== "voice" && row.kind !== "video" && row.kind !== "end")) return null;
+    return { from: row.from, name: typeof row.name === "string" ? row.name.slice(0, 32) : row.from, kind: row.kind, at: Number(row.at) || 0 };
+  } catch {
+    return null;
+  }
 }
 
 export async function relayLoadMail(toCode: string): Promise<WireEnvelope[]> {

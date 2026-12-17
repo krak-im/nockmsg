@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-const root = "/workspace";
+const root = existsSync("/workspace/android") ? "/workspace" : path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
 const template = path.join(root, "artifacts/Nock.apk");
 const fallback = path.join(root, "public/nock.apk");
 const buildTools = "/opt/android-sdk/build-tools/35.0.1";
@@ -38,6 +38,9 @@ export function previewOrigin() {
   const env = process.env.NOCK_SITE_ORIGIN || process.env.VITE_PUBLIC_HOSTNAME || "";
   const fromEnv = parseOrigin(env.startsWith("http") ? env : env ? `https://${env}` : "");
   if (fromEnv) return fromEnv;
+  if (process.env.VERCEL_ENV === "production" || process.env.NOCK_PUBLISH === "1") {
+    return "https://nockmsg.grok.me";
+  }
   try {
     const log = readFileSync("/tmp/preview-proxy.log", "utf8");
     const found = [...log.matchAll(/Host: ([a-z0-9.-]+\.grok-sandbox\.com)/g)];

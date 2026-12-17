@@ -111,14 +111,14 @@ function AndroidInstall({ detail = false }: { detail?: boolean }) {
     <section className={detail ? "nock-apk mt-3 rounded-3xl bg-surface p-4" : "nock-apk flex flex-col gap-2"}>
       {detail ? (
         <>
-          <p className="text-sm text-subtle">Android · version 2.1.0</p>
+          <p className="text-sm text-subtle">Android · version 2.1.1</p>
           <p className="mt-2 text-sm text-muted">
             The phone opens this same Nock. It does not ask for an address. Use a link code if it should share this
             device key.
           </p>
         </>
       ) : (
-        <p className="text-center text-xs text-subtle">Android · version 2.1.0</p>
+        <p className="text-center text-xs text-subtle">Android · version 2.1.1</p>
       )}
       <a
         className={
@@ -126,11 +126,11 @@ function AndroidInstall({ detail = false }: { detail?: boolean }) {
             ? "press mt-4 inline-flex h-11 items-center justify-center rounded-full bg-accent px-5 text-sm font-medium text-accent-fg"
             : "press inline-flex h-11 w-full items-center justify-center rounded-full border border-line text-sm font-medium text-fg"
         }
-        href="/nock-2.1.0.apk"
+        href="/api/android"
         rel="noopener"
         onClick={(event) => {
           const site = encodeURIComponent(window.location.origin);
-          event.currentTarget.href = `/nock-2.1.0.apk?site=${site}`;
+          event.currentTarget.href = `/api/android?site=${site}`;
         }}
       >
         Download Nock.apk
@@ -1310,6 +1310,7 @@ function CallScreen() {
     let ctx: AudioContext | null = null;
     let raf = 0;
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    signalCall(code, callKind);
     void (async () => {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
@@ -1325,7 +1326,6 @@ function CallScreen() {
         if (audio) audio.enabled = !mutedRef.current;
         if (videoRef.current) videoRef.current.srcObject = stream;
         setCallMedia(code, stream);
-        signalCall(code, callKind);
         if (!audio || reduced) return;
         ctx = new AudioContext();
         const src = ctx.createMediaStreamSource(stream);
@@ -1350,7 +1350,10 @@ function CallScreen() {
         };
         tick();
       } catch {
-        if (!dead) setMediaNote("Mic and camera stayed off. The other person still sees the call.");
+        if (!dead) {
+          signalCall(code, callKind);
+          setMediaNote("Mic and camera stayed off. The other person still sees the call.");
+        }
       }
     })();
     return () => {
@@ -1539,7 +1542,16 @@ function Ready() {
   const tab = useNock((s) => s.tab);
   if (call) return <CallScreen />;
   if (phone) {
-    if (thread) return <Thread />;
+    if (thread) {
+      return (
+        <div className="flex h-full min-h-0 flex-col">
+          <IncomingCall />
+          <div className="flex min-h-0 flex-1 flex-col">
+            <Thread />
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="flex h-full min-h-0 flex-col">
         <IncomingCall />

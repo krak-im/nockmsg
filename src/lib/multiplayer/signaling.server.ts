@@ -5,6 +5,7 @@
  */
 import { z } from "zod";
 import { getSql, type Sql } from "@/lib/db";
+import { relayAddSignal, relayLeavePeer, relayTouchPeer } from "@/lib/nock/relay.server";
 import type { PeerRow, RtcPollResponse, SignalRow } from "./p2p";
 
 const ID = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/);
@@ -120,6 +121,16 @@ async function handleGet(url: URL): Promise<Response> {
   await ensureSchema(sql);
   if (since === 0 || Math.random() < 0.02) await prune(sql);
   await touchPeer(sql, room, peer, name);
+  const relay = await relayTouchPeer(room, peer, name);
+  if (relay.peers.some((row) => row.id === peer)) {
+    const body: RtcPollResponse = {
+      peers: relay.peers.map((row) => ({ id: row.id, name: row.name })),
+      signals: relay.signals
+        .filter((row) => row.to === peer && row.id > since)
+        .map((row) => ({ id: row.id, from: row.from, kind: row.kind, payload: row.payload })),
+    };
+    return json(body);
+  }
   const rows = await sql.query<{
     id: number;
     from_peer: string;
@@ -162,8 +173,10 @@ async function handlePost(request: Request): Promise<Response> {
        VALUES ($1, $2, $3, $4, $5::jsonb)`,
       [msg.room, msg.to, msg.from, msg.kind, JSON.stringify(msg.payload)],
     );
+    await relayAddSignal(msg.room, msg.from, msg.to, msg.kind, msg.payload);
   } else {
     await sql.query(`DELETE FROM webrtc_peers WHERE room = $1 AND peer_id = $2`, [msg.room, msg.peer]);
+    await relayLeavePeer(msg.room, msg.peer);
   }
   return json({ ok: true });
 }

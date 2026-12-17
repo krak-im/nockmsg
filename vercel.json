@@ -1,7 +1,7 @@
 {
   "installCommand": "npm install --omit=dev --no-audit --no-fund",
   "rewrites": [
-    { "source": "/nock-:version.apk", "destination": "/nock.apk" }
+    { "source": "/nock-:version.apk", "destination": "/api/android" }
   ],
   "headers": [
     {

@@ -46,6 +46,7 @@ const VAULT_KEY = "nock-vault-v1";
 const WIPE_FLAG = "nock-wiped-v3";
 const PENDING_KEY = "nock-revoke-pending";
 const REMOVED_NOTE = "nock-removed-note";
+const receiving = new Set<string>();
 
 type PendingRevoke = { code: string; deviceId: string; installId: string };
 
@@ -803,7 +804,12 @@ export const useNock = create<State>((set, get) => {
     receive: async (env) => {
       const identity = get().identity;
       if (!identity || env.fromCode === identity.code || env.v !== 2) return;
-      if (!(await verifyEnvelope(env))) return;
+      if (receiving.has(env.id)) return;
+      receiving.add(env.id);
+      if (!(await verifyEnvelope(env))) {
+        receiving.delete(env.id);
+        return;
+      }
       const existing = Object.values(get().messages).some((list) => list.some((m) => m.id === env.id));
       if (existing) return;
       let contacts = get().contacts;
