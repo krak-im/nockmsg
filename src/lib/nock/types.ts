@@ -38,6 +38,18 @@ export type ChatMessage = {
   text: string;
   ts: number;
   delivery: "device" | "sealed" | "pending" | "held";
+  kind?: "text" | "image" | "file" | "gif";
+  gif?: { url: string; w: number; h: number };
+  fileId?: string;
+  fileName?: string;
+  fileMime?: string;
+  wire?: string;
+};
+
+export type Group = {
+  id: string;
+  name: string;
+  members: string[];
 };
 
 export type CallKind = "voice" | "video";
@@ -70,6 +82,7 @@ export type Vault = {
   messages: Record<string, ChatMessage[]>;
   calls: CallRecord[];
   unread: Record<string, number>;
+  groups?: Group[];
 };
 
 export type TabId = "chats" | "calls" | "people" | "you";

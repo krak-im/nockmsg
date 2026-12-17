@@ -6,8 +6,10 @@ import java.io.File;
 import java.io.FileInputStream;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.webkit.ValueCallback;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
@@ -35,6 +37,7 @@ public class MainActivity extends Activity {
     private boolean showedFailure = false;
     private String origin = "";
     private NockBridge bridge;
+    private ValueCallback<Uri[]> fileCallback;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -84,7 +87,7 @@ public class MainActivity extends Activity {
         settings.setDomStorageEnabled(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
         String agent = WebSettings.getDefaultUserAgent(this).replace("; wv", "");
-        settings.setUserAgentString(agent + " NockAndroid/2.1.3");
+        settings.setUserAgentString(agent + " NockAndroid/2.1.4");
         CookieManager cookies = CookieManager.getInstance();
         cookies.setAcceptCookie(true);
         cookies.setAcceptThirdPartyCookies(webView, true);
@@ -171,6 +174,19 @@ public class MainActivity extends Activity {
                     }
                 });
             }
+
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                if (fileCallback != null) fileCallback.onReceiveValue(null);
+                fileCallback = callback;
+                try {
+                    startActivityForResult(params.createIntent(), 41);
+                } catch (Exception error) {
+                    fileCallback = null;
+                    return false;
+                }
+                return true;
+            }
         });
         webView.loadUrl("https://nock.local/");
         new Thread(new Runnable() {
@@ -179,6 +195,18 @@ public class MainActivity extends Activity {
                 bridge.refresh();
             }
         }).start();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == 41) {
+            if (fileCallback != null) {
+                fileCallback.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultCode, data));
+                fileCallback = null;
+            }
+            return;
+        }
+        super.onActivityResult(requestCode, resultCode, data);
     }
 
     private boolean allowed(Uri uri) {

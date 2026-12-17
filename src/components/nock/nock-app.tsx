@@ -1,12 +1,14 @@
-import { Component, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Component, memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ArrowLeft,
   Check,
   Copy,
+  Image as ImageIcon,
   Lock,
   MessageCircle,
   Mic,
   MicOff,
+  Paperclip,
   Phone,
   PhoneOff,
   SendHorizontal,
@@ -22,6 +24,8 @@ import { formatLinkCode } from "@/lib/nock/crypto";
 import { dropInstall, readInstalls, rememberInstall, thisInstallId, thisInstallName, type LinkedInstall } from "@/lib/nock/installs";
 import { fetchInstalls, forgetInstall, publishInstall } from "@/lib/nock/live";
 import { buildIdentity, useNock } from "@/lib/nock/store";
+import { loadBlob } from "@/lib/nock/blobs";
+import { searchGifs, type GifPick } from "@/lib/nock/giphy";
 import type { ChatMessage, Identity, TabId } from "@/lib/nock/types";
 import { cn } from "@/lib/utils";
 
@@ -55,7 +59,39 @@ function lastOf(messages: ChatMessage[] | undefined): ChatMessage | undefined {
   return messages?.[messages.length - 1];
 }
 
-function Avatar({ name, className }: { name: string; className?: string }) {
+function previewText(message?: ChatMessage): string {
+  if (!message) return "";
+  if (message.kind === "gif") return "GIF";
+  if (message.kind === "image") return "Photo";
+  if (message.kind === "file") return message.fileName || "File";
+  return message.text;
+}
+
+function useBlobUrl(id?: string): string | null {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!id) {
+      setUrl(null);
+      return;
+    }
+    let dead = false;
+    let current: string | null = null;
+    void loadBlob(id)
+      .then((blob) => {
+        if (!blob || dead) return;
+        current = URL.createObjectURL(blob);
+        setUrl(current);
+      })
+      .catch(() => undefined);
+    return () => {
+      dead = true;
+      if (current) URL.revokeObjectURL(current);
+    };
+  }, [id]);
+  return url;
+}
+
+function Avatar({ name, group = false, className }: { name: string; group?: boolean; className?: string }) {
   return (
     <span
       className={cn(
@@ -64,7 +100,7 @@ function Avatar({ name, className }: { name: string; className?: string }) {
       )}
       aria-hidden="true"
     >
-      {monogram(name)}
+      {group ? <Users className="size-5" strokeWidth={1.75} /> : monogram(name)}
     </span>
   );
 }
@@ -109,13 +145,13 @@ function AndroidInstall({ detail = false }: { detail?: boolean }) {
     <section className={detail ? "nock-apk mt-3 rounded-3xl bg-surface p-4" : "nock-apk flex flex-col gap-2"}>
       {detail ? (
         <>
-          <p className="text-sm text-subtle">Android · version 2.1.3</p>
+          <p className="text-sm text-subtle">Android · version 2.1.4</p>
           <p className="mt-2 text-sm text-muted">
             The phone opens this same Nock. It does not ask for an address. This device keeps its own key.
           </p>
         </>
       ) : (
-        <p className="text-center text-xs text-subtle">Android · version 2.1.3</p>
+        <p className="text-center text-xs text-subtle">Android · version 2.1.4</p>
       )}
       <a
         className={
@@ -464,6 +500,7 @@ function TabBar() {
 
 function Chats() {
   const contacts = useNock((s) => s.contacts);
+  const groups = useNock((s) => s.groups);
   const messages = useNock((s) => s.messages);
   const unread = useNock((s) => s.unread);
   const openThread = useNock((s) => s.openThread);
@@ -473,16 +510,20 @@ function Chats() {
   const rows = useMemo(() => {
     const needle = query.trim().toLowerCase();
     const seen = new Set<string>();
-    return contacts
+    const people = contacts
       .filter((c) => {
         if (seen.has(c.code)) return false;
         seen.add(c.code);
         return (messages[c.code]?.length ?? 0) > 0;
       })
-      .filter((c) => !needle || (c.name || "").toLowerCase().includes(needle) || c.code.includes(needle))
-      .slice()
-      .sort((a, b) => (lastOf(messages[b.code])?.ts ?? 0) - (lastOf(messages[a.code])?.ts ?? 0));
-  }, [contacts, messages, query]);
+      .map((c) => ({ id: c.code, name: c.name, group: false }));
+    const rooms = groups
+      .filter((group) => (messages[group.id]?.length ?? 0) > 0)
+      .map((group) => ({ id: group.id, name: group.name, group: true }));
+    return [...people, ...rooms]
+      .filter((row) => !needle || row.name.toLowerCase().includes(needle) || row.id.includes(needle))
+      .sort((a, b) => (lastOf(messages[b.id])?.ts ?? 0) - (lastOf(messages[a.id])?.ts ?? 0));
+  }, [contacts, groups, messages, query]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -523,25 +564,25 @@ function Chats() {
         ) : (
           <ul>
             {rows.map((person) => {
-              const last = lastOf(messages[person.code]);
-              const count = unread[person.code] ?? 0;
+              const last = lastOf(messages[person.id]);
+              const count = unread[person.id] ?? 0;
               return (
-                <li key={person.code} className="flex items-center">
+                <li key={person.id} className="flex items-center">
                   <button
                     type="button"
-                    onClick={() => openThread(person.code)}
+                    onClick={() => openThread(person.id)}
                     className="press flex min-w-0 flex-1 items-center gap-3 rounded-2xl px-2 py-3 text-left hover:bg-surface"
                   >
-                    <Avatar name={person.name} />
+                    <Avatar name={person.name} group={person.group} />
                     <span className="min-w-0 flex-1">
                       <span className="flex items-baseline justify-between gap-3">
                         <span className="truncate font-medium">{person.name}</span>
                         <span className="shrink-0 text-xs text-subtle tabular-nums">
-                          {last ? shortWhen(last.ts) : person.code}
+                          {last ? shortWhen(last.ts) : ""}
                         </span>
                       </span>
                       <span className="mt-0.5 flex items-center justify-between gap-3">
-                        <span className="truncate text-sm text-muted">{last?.text ?? `nock:${person.code}`}</span>
+                        <span className="truncate text-sm text-muted">{previewText(last)}</span>
                         {count > 0 && (
                           <span className="grid min-w-5 place-items-center rounded-full bg-accent px-1.5 text-xs font-medium text-accent-fg tabular-nums">
                             {count}
@@ -554,7 +595,7 @@ function Chats() {
                     type="button"
                     className="press grid size-11 shrink-0 place-items-center text-subtle"
                     aria-label={`Delete chat with ${person.name}`}
-                    onClick={() => deleteChat(person.code)}
+                    onClick={() => deleteChat(person.id)}
                   >
                     <Trash2 className="size-4" strokeWidth={1.75} />
                   </button>
@@ -568,19 +609,110 @@ function Chats() {
   );
 }
 
+const Bubble = memo(function Bubble({ message, mine, showMeta }: { message: ChatMessage; mine: boolean; showMeta: boolean }) {
+  const blob = useBlobUrl(message.fileId);
+  const frame = mine ? "rounded-br-md bg-accent text-accent-fg" : "rounded-bl-md bg-elevated text-fg";
+  return (
+    <li className={cn("bubble-in flex", mine ? "justify-end" : "justify-start")}>
+      <div className="max-w-[80%]">
+        {message.kind === "gif" && message.gif ? (
+          <img
+            src={message.gif.url}
+            alt=""
+            width={message.gif.w}
+            height={message.gif.h}
+            decoding="async"
+            loading="lazy"
+            className={cn("max-h-52 rounded-2xl bg-elevated object-cover", mine ? "rounded-br-md" : "rounded-bl-md")}
+          />
+        ) : message.kind === "image" && blob ? (
+          <img src={blob} alt="" decoding="async" className={cn("max-h-64 rounded-2xl object-cover", mine ? "rounded-br-md" : "rounded-bl-md")} />
+        ) : message.kind === "file" ? (
+          <a
+            href={blob ?? undefined}
+            download={message.fileName}
+            className={cn("block rounded-2xl px-3.5 py-2.5 text-sm", frame)}
+          >
+            {message.fileName || "File"}
+          </a>
+        ) : (
+          <p className={cn("rounded-2xl px-3.5 py-2.5 text-sm leading-snug break-words", frame)}>{message.text}</p>
+        )}
+        {showMeta && (
+          <p className={cn("mt-1 px-1 text-xs text-subtle tabular-nums", mine && "text-right")}>
+            {shortWhen(message.ts)}
+            {mine && message.delivery === "sealed" ? " · Sealed" : ""}
+            {mine && message.delivery === "device" ? " · On device" : ""}
+            {mine && message.delivery === "pending" ? " · Sending" : ""}
+            {mine && message.delivery === "held" ? " · Held here" : ""}
+          </p>
+        )}
+      </div>
+    </li>
+  );
+});
+
+function GifSheet({ onClose, onPick }: { onClose: () => void; onPick: (gif: GifPick) => void }) {
+  const [query, setQuery] = useState("");
+  const [gifs, setGifs] = useState<GifPick[]>([]);
+  useEffect(() => {
+    let dead = false;
+    const timer = window.setTimeout(() => {
+      void searchGifs(query).then((next) => {
+        if (!dead) setGifs(next);
+      });
+    }, 280);
+    return () => {
+      dead = true;
+      window.clearTimeout(timer);
+    };
+  }, [query]);
+  return (
+    <div className="border-t border-line bg-ink px-3 py-3">
+      <div className="flex items-center gap-2">
+        <input
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder="Search Giphy"
+          aria-label="Search Giphy"
+          className="h-11 min-w-0 flex-1 rounded-full bg-elevated px-4 text-base outline-none placeholder:text-subtle"
+        />
+        <Button variant="ghost" className="h-11 px-3" onClick={onClose}>
+          Close
+        </Button>
+      </div>
+      <div className="scroll mt-3 grid max-h-56 grid-cols-3 gap-2 overflow-y-auto">
+        {gifs.map((gif) => (
+          <button key={gif.id} type="button" className="press overflow-hidden rounded-xl bg-elevated" onClick={() => onPick(gif)}>
+            <img src={gif.preview} alt="" decoding="async" className="aspect-square w-full object-cover" />
+          </button>
+        ))}
+      </div>
+      <p className="mt-2 text-center text-xs text-subtle">Powered by GIPHY</p>
+    </div>
+  );
+}
+
 function Thread() {
   const code = useNock((s) => s.thread);
   const contact = useNock((s) => s.contacts.find((c) => c.code === code));
+  const group = useNock((s) => s.groups.find((row) => row.id === code));
   const messages = useNock((s) => (code ? (s.messages[code] ?? NO_MESSAGES) : NO_MESSAGES));
   const typing = useNock((s) => s.typing === code);
   const direct = useNock((s) => (code ? s.direct[code] : false));
   const openThread = useNock((s) => s.openThread);
   const send = useNock((s) => s.send);
+  const sendGif = useNock((s) => s.sendGif);
+  const sendFile = useNock((s) => s.sendFile);
   const startCall = useNock((s) => s.startCall);
   const deleteChat = useNock((s) => s.deleteChat);
   const [text, setText] = useState("");
   const [confirm, setConfirm] = useState(false);
+  const [gifs, setGifs] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
+  const imageRef = useRef<HTMLInputElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const el = scroller.current;
@@ -588,9 +720,23 @@ function Thread() {
     el.scrollTop = el.scrollHeight;
   }, [messages.length, typing]);
 
-  if (!contact || !code) return null;
-  const transport =
-    contact.kind === "mesh" ? "On this device · sealed at rest" : direct ? "Direct · end to end" : "Sealed relay · end to end";
+  if ((!contact && !group) || !code) return null;
+  const title = group?.name ?? contact?.name ?? "";
+  const transport = group
+    ? `Group · ${group.members.length} ${group.members.length === 1 ? "person" : "people"}`
+    : contact?.kind === "mesh"
+      ? "On this device · sealed at rest"
+      : direct
+        ? "Direct · end to end"
+        : "Sealed relay · end to end";
+
+  const attach = (file: File | undefined) => {
+    if (!file) return;
+    setNote(null);
+    void sendFile(file).then((error) => {
+      if (error) setNote(error);
+    });
+  };
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -598,17 +744,17 @@ function Thread() {
         <Button variant="quiet" size="icon" aria-label="Back to chats" onClick={() => openThread(null)}>
           <ArrowLeft className="size-5" strokeWidth={1.75} />
         </Button>
-        <Avatar name={contact.name} className="size-10" />
+        <Avatar name={title} group={Boolean(group)} className="size-10" />
         <div className="min-w-0 flex-1">
-          <p className="truncate font-medium">{contact.name}</p>
+          <p className="truncate font-medium">{title}</p>
           <p className="flex items-center gap-1 truncate text-xs text-subtle">
             <Lock className="size-3" strokeWidth={1.75} />
-            <span className="tabular-nums">{contact.code}</span>
-            <span aria-hidden="true">·</span>
+            {!group && <span className="tabular-nums">{contact?.code}</span>}
+            {!group && <span aria-hidden="true">·</span>}
             <span className="truncate">{transport}</span>
           </p>
         </div>
-        {contact.kind === "direct" && (
+        {contact?.kind === "direct" && (
           <Button variant="quiet" size="icon" aria-label="Voice call" onClick={() => startCall()}>
             <Phone className="size-5" strokeWidth={1.75} />
           </Button>
@@ -622,31 +768,14 @@ function Thread() {
         )}
         <ul className="flex flex-col gap-2">
           {messages.map((message, index) => {
-            const mine = message.from === "me";
             const next = messages[index + 1];
-            const showMeta = !next || next.from !== message.from;
             return (
-              <li key={message.id} className={cn("bubble-in flex", mine ? "justify-end" : "justify-start")}>
-                <div className="max-w-[80%]">
-                  <p
-                    className={cn(
-                      "rounded-2xl px-3.5 py-2.5 text-sm leading-snug break-words",
-                      mine ? "rounded-br-md bg-accent text-accent-fg" : "rounded-bl-md bg-elevated text-fg",
-                    )}
-                  >
-                    {message.text}
-                  </p>
-                  {showMeta && (
-                    <p className={cn("mt-1 px-1 text-xs text-subtle tabular-nums", mine && "text-right")}>
-                      {shortWhen(message.ts)}
-                      {mine && message.delivery === "sealed" ? " · Sealed" : ""}
-                      {mine && message.delivery === "device" ? " · On device" : ""}
-                      {mine && message.delivery === "pending" ? " · Sending" : ""}
-                      {mine && message.delivery === "held" ? " · Held here" : ""}
-                    </p>
-                  )}
-                </div>
-              </li>
+              <Bubble
+                key={message.id}
+                message={message}
+                mine={message.from === "me"}
+                showMeta={!next || next.from !== message.from}
+              />
             );
           })}
         </ul>
@@ -660,7 +789,7 @@ function Thread() {
       </div>
       {confirm ? (
         <div className="border-t border-line px-4 py-3">
-          <p className="text-sm text-muted">Delete this chat? {contact.name} stays in People.</p>
+          <p className="text-sm text-muted">Delete this chat? {title} stays in People.</p>
           <div className="mt-3 flex gap-2">
             <Button variant="ghost" className="flex-1" onClick={() => setConfirm(false)}>
               Cancel
@@ -671,34 +800,69 @@ function Thread() {
           </div>
         </div>
       ) : (
-        <form
-          className="flex items-center gap-2 border-t border-line px-3 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const next = text;
-            setText("");
-            void send(next);
-          }}
-        >
-          <button
-            type="button"
-            className="press grid size-11 place-items-center text-subtle"
-            aria-label="Delete chat"
-            onClick={() => setConfirm(true)}
+        <div className="border-t border-line">
+          {gifs && (
+            <GifSheet
+              onClose={() => setGifs(false)}
+              onPick={(gif) => {
+                setGifs(false);
+                void sendGif(gif);
+              }}
+            />
+          )}
+          {note && <p className="px-4 pt-2 text-sm text-muted">{note}</p>}
+          <form
+            className="flex items-center gap-1 px-2 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const next = text;
+              setText("");
+              void send(next);
+            }}
           >
-            <Trash2 className="size-4" strokeWidth={1.75} />
-          </button>
-          <input
-            value={text}
-            onChange={(event) => setText(event.target.value)}
-            placeholder={`Message ${contact.name.split(" ")[0]}`}
-            aria-label={`Message ${contact.name}`}
-            className="h-11 min-w-0 flex-1 rounded-full bg-elevated px-4 text-base outline-none placeholder:text-subtle"
-          />
-          <Button size="icon" type="submit" disabled={!text.trim()} aria-label="Send">
-            <SendHorizontal className="size-4" strokeWidth={1.75} />
-          </Button>
-        </form>
+            <button type="button" className="press grid size-10 place-items-center text-subtle" aria-label="Delete chat" onClick={() => setConfirm(true)}>
+              <Trash2 className="size-4" strokeWidth={1.75} />
+            </button>
+            <button type="button" className="press grid size-10 place-items-center text-subtle" aria-label="Send a picture" onClick={() => imageRef.current?.click()}>
+              <ImageIcon className="size-4" strokeWidth={1.75} />
+            </button>
+            <button type="button" className="press grid size-10 place-items-center text-subtle" aria-label="Send a file" onClick={() => fileRef.current?.click()}>
+              <Paperclip className="size-4" strokeWidth={1.75} />
+            </button>
+            <button type="button" className="press grid h-10 place-items-center px-1 text-xs font-medium text-subtle" aria-label="Send a GIF" onClick={() => setGifs((open) => !open)}>
+              GIF
+            </button>
+            <input
+              value={text}
+              onChange={(event) => setText(event.target.value)}
+              placeholder={`Message ${title.split(" ")[0]}`}
+              aria-label={`Message ${title}`}
+              className="h-11 min-w-0 flex-1 rounded-full bg-elevated px-4 text-base outline-none placeholder:text-subtle"
+            />
+            <Button size="icon" type="submit" disabled={!text.trim()} aria-label="Send">
+              <SendHorizontal className="size-4" strokeWidth={1.75} />
+            </Button>
+            <input
+              ref={imageRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(event) => {
+                attach(event.target.files?.[0]);
+                event.target.value = "";
+              }}
+            />
+            <input
+              ref={fileRef}
+              type="file"
+              className="hidden"
+              onChange={(event) => {
+                attach(event.target.files?.[0]);
+                event.target.value = "";
+              }}
+            />
+          </form>
+        </div>
       )}
     </div>
   );
@@ -752,12 +916,18 @@ function Calls() {
 
 function People() {
   const contacts = useNock((s) => s.contacts);
+  const groups = useNock((s) => s.groups);
   const addByCode = useNock((s) => s.addByCode);
+  const createGroup = useNock((s) => s.createGroup);
   const openThread = useNock((s) => s.openThread);
   const removeContact = useNock((s) => s.removeContact);
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [making, setMaking] = useState(false);
+  const [groupName, setGroupName] = useState("");
+  const [picked, setPicked] = useState<string[]>([]);
+  const [groupError, setGroupError] = useState<string | null>(null);
   const saved = contacts.filter((person, index) => person.kind === "direct" && contacts.findIndex((row) => row.code === person.code) === index);
 
   return (
@@ -805,8 +975,91 @@ function People() {
           </p>
         )}
       </form>
+      <div className="px-5 pt-4">
+        {making ? (
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              const message = createGroup(groupName, picked);
+              if (message) setGroupError(message);
+              else {
+                setMaking(false);
+                setGroupName("");
+                setPicked([]);
+                setGroupError(null);
+              }
+            }}
+          >
+            <label htmlFor="group-name" className="text-sm text-subtle">
+              Group name
+            </label>
+            <input
+              id="group-name"
+              value={groupName}
+              onChange={(event) => setGroupName(event.target.value.slice(0, 32))}
+              placeholder="Saturday"
+              className="mt-2 h-12 w-full rounded-2xl bg-elevated px-4 text-base outline-none placeholder:text-subtle"
+            />
+            <ul className="mt-3">
+              {saved.map((person) => (
+                <li key={person.code}>
+                  <label className="flex items-center gap-3 rounded-2xl px-1 py-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={picked.includes(person.code)}
+                      onChange={() =>
+                        setPicked((current) =>
+                          current.includes(person.code) ? current.filter((code) => code !== person.code) : [...current, person.code],
+                        )
+                      }
+                    />
+                    <span className="truncate">{person.name}</span>
+                    <span className="ml-auto tabular-nums text-subtle">{person.code}</span>
+                  </label>
+                </li>
+              ))}
+            </ul>
+            {saved.length === 0 && <p className="mt-2 text-sm text-muted">Add someone with their code first.</p>}
+            {groupError && <p className="mt-2 text-sm text-muted">{groupError}</p>}
+            <div className="mt-3 flex gap-2">
+              <Button variant="ghost" type="button" className="flex-1" onClick={() => setMaking(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" className="flex-1">
+                Create
+              </Button>
+            </div>
+          </form>
+        ) : (
+          <Button variant="ghost" onClick={() => setMaking(true)}>
+            New group
+          </Button>
+        )}
+      </div>
       <div className="scroll min-h-0 flex-1 overflow-y-auto px-3 pt-6 pb-4">
-        <p className="px-2 text-sm text-subtle">Contacts</p>
+        <p className="px-2 text-sm text-subtle">Groups</p>
+        {groups.length === 0 ? (
+          <p className="mt-2 px-2 text-sm text-muted">A group sends one message, sealed separately to each person.</p>
+        ) : (
+          <ul className="mt-2">
+            {groups.map((room) => (
+              <li key={room.id}>
+                <button
+                  type="button"
+                  onClick={() => openThread(room.id)}
+                  className="press flex w-full items-center gap-3 rounded-2xl px-2 py-3 text-left hover:bg-surface"
+                >
+                  <Avatar name={room.name} group />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate font-medium">{room.name}</span>
+                    <span className="text-sm text-muted">{room.members.length} people</span>
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <p className="mt-6 px-2 text-sm text-subtle">Contacts</p>
         {saved.length === 0 ? (
           <p className="mt-2 px-2 text-sm text-muted">A 4-digit code saves here, even before the first message.</p>
         ) : (

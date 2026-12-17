@@ -130,7 +130,7 @@ public class NockBridge {
         int saved = activity.getSharedPreferences("nock", 0).getInt("shell-build", 0);
         if (bundled > saved) {
             deleteTree(new File(activity.getFilesDir(), "www"));
-            activity.getSharedPreferences("nock", 0).edit().putInt("shell-build", bundled).putString("shell-version", "2.1.3").apply();
+            activity.getSharedPreferences("nock", 0).edit().putInt("shell-build", bundled).putString("shell-version", "2.1.4").apply();
         }
     }
 

@@ -139,6 +139,11 @@
   animation-delay: 0.3s;
 }
 
+.bubble-in {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 52px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .rise,
   .bubble-in,

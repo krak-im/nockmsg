@@ -7,7 +7,10 @@ export const KDF_ITERS = 210_000;
 
 function bytesToB64(bytes: Uint8Array): string {
   let s = "";
-  for (const b of bytes) s += String.fromCharCode(b);
+  const size = 0x2000;
+  for (let i = 0; i < bytes.length; i += size) {
+    s += String.fromCharCode(...bytes.subarray(i, i + size));
+  }
   return btoa(s);
 }
 
@@ -114,7 +117,19 @@ async function importPublic(jwk: PublicJwk): Promise<CryptoKey> {
   );
 }
 
+const sharedKeys = new Map<string, Promise<CryptoKey>>();
+
 async function sharedAes(mine: PrivateJwk, theirs: PublicJwk): Promise<CryptoKey> {
+  const cacheKey = `${mine.x}:${theirs.x}`;
+  const cached = sharedKeys.get(cacheKey);
+  if (cached) return cached;
+  const pending = deriveShared(mine, theirs);
+  sharedKeys.set(cacheKey, pending);
+  pending.catch(() => sharedKeys.delete(cacheKey));
+  return pending;
+}
+
+async function deriveShared(mine: PrivateJwk, theirs: PublicJwk): Promise<CryptoKey> {
   const bits = await crypto.subtle.deriveBits(
     { name: "ECDH", public: await importPublic(theirs) },
     await importPrivate(mine),
@@ -152,8 +167,14 @@ async function aesOpen(key: CryptoKey, sealed: Sealed): Promise<string> {
   return td.decode(plain);
 }
 
+const vaultKeys = new Map<string, Promise<CryptoKey>>();
+
 async function vaultCryptoKey(vaultKey: string): Promise<CryptoKey> {
-  return crypto.subtle.importKey("raw", b64ToBytes(vaultKey) as BufferSource, "AES-GCM", false, ["encrypt", "decrypt"]);
+  const cached = vaultKeys.get(vaultKey);
+  if (cached) return cached;
+  const pending = crypto.subtle.importKey("raw", b64ToBytes(vaultKey) as BufferSource, "AES-GCM", false, ["encrypt", "decrypt"]);
+  vaultKeys.set(vaultKey, pending);
+  return pending;
 }
 
 function parseVault(text: string): Vault | null {
@@ -164,6 +185,7 @@ function parseVault(text: string): Vault | null {
     messages: data.messages,
     calls: Array.isArray(data.calls) ? data.calls : [],
     unread: data.unread && typeof data.unread === "object" ? data.unread : {},
+    groups: Array.isArray(data.groups) ? data.groups : [],
   };
 }
 

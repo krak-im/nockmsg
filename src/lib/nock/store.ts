@@ -26,13 +26,16 @@ import {
 } from "./crypto";
 import { clearRevoke, deliverLive, fetchLink, fetchRevoke, lookupCode, publishIdentity, publishInstall, publishLink } from "./live";
 import { rememberInstall, thisInstallId, thisInstallName, type LinkedInstall } from "./installs";
+import { saveBlob, loadBlob } from "./blobs";
 import { meshByCode, RESERVED_CODES, RESERVED_NAMES } from "./peers";
+import { joinChunks, packFile, packGif, packText, unpack, fileBytes, type GroupMeta } from "./payload";
 import { meshReply } from "./replies";
 import type {
   CallKind,
   CallRecord,
   ChatMessage,
   Contact,
+  Group,
   Identity,
   PrivateJwk,
   PublicJwk,
@@ -84,7 +87,9 @@ function wipeStoredAccount() {
   }
 }
 
-const EMPTY: Vault = { contacts: [], messages: {}, calls: [], unread: {} };
+const EMPTY: Vault = { contacts: [], messages: {}, calls: [], unread: {}, groups: [] };
+const GROUP_ID = /^g[a-f0-9]{8,24}$/;
+const fileParts = new Map<string, { n: number; name: string; mime: string; parts: Map<number, string> }>();
 
 function uniqueContacts(list: Contact[]): Contact[] {
   const map = new Map<string, Contact>();
@@ -97,11 +102,17 @@ function uniqueContacts(list: Contact[]): Contact[] {
   return [...map.values()];
 }
 
+function threadKey(raw: string): string | null {
+  if (GROUP_ID.test(raw)) return raw;
+  const code = raw.replace(/\D/g, "").slice(0, 4);
+  return code.length === 4 ? code : null;
+}
+
 function uniqueMessages(all: Record<string, ChatMessage[]>): Record<string, ChatMessage[]> {
   const out: Record<string, ChatMessage[]> = {};
   for (const [raw, list] of Object.entries(all)) {
-    const code = raw.replace(/\D/g, "").slice(0, 4);
-    if (code.length !== 4 || !Array.isArray(list)) continue;
+    const code = threadKey(raw);
+    if (!code || !Array.isArray(list)) continue;
     const seen = new Set<string>();
     const next = out[code] ?? [];
     for (const message of list) {
@@ -114,6 +125,17 @@ function uniqueMessages(all: Record<string, ChatMessage[]>): Record<string, Chat
   return out;
 }
 
+function uniqueGroups(list: Group[] | undefined): Group[] {
+  const map = new Map<string, Group>();
+  for (const group of list ?? []) {
+    if (!GROUP_ID.test(group?.id ?? "") || typeof group.name !== "string") continue;
+    const members = [...new Set((group.members ?? []).filter((code) => /^\d{4}$/.test(code)))].slice(0, 20);
+    if (members.length === 0) continue;
+    map.set(group.id, { id: group.id, name: group.name.trim().slice(0, 32), members });
+  }
+  return [...map.values()];
+}
+
 function tidyVault(vault: Vault): Vault {
   const messages = uniqueMessages(vault.messages ?? {});
   const collapsed: Record<string, ChatMessage[]> = {};
@@ -121,7 +143,8 @@ function tidyVault(vault: Vault): Vault {
     const next: ChatMessage[] = [];
     for (const message of list) {
       const prev = next[next.length - 1];
-      if (prev && prev.from === message.from && prev.text === message.text && Math.abs(prev.ts - message.ts) < 8000) continue;
+      const plain = (message.kind ?? "text") === "text" && (prev?.kind ?? "text") === "text";
+      if (prev && plain && prev.from === message.from && prev.text === message.text && Math.abs(prev.ts - message.ts) < 8000) continue;
       next.push(message);
     }
     collapsed[code] = next;
@@ -131,6 +154,7 @@ function tidyVault(vault: Vault): Vault {
     messages: collapsed,
     calls: Array.isArray(vault.calls) ? vault.calls : [],
     unread: vault.unread && typeof vault.unread === "object" ? vault.unread : {},
+    groups: uniqueGroups(vault.groups),
   };
 }
 
@@ -167,6 +191,7 @@ type State = {
   messages: Record<string, ChatMessage[]>;
   calls: CallRecord[];
   unread: Record<string, number>;
+  groups: Group[];
   tab: TabId;
   thread: string | null;
   call: null | { code: string; name: string; kind: CallKind; startedAt: number };
@@ -191,6 +216,9 @@ type State = {
   deleteChat: (code: string) => void;
   pumpOutbox: () => Promise<void>;
   send: (text: string) => Promise<void>;
+  sendGif: (gif: { url: string; w: number; h: number }) => Promise<string | null>;
+  sendFile: (file: File) => Promise<string | null>;
+  createGroup: (name: string, codes: string[]) => string | null;
   receive: (env: WireEnvelope) => Promise<void>;
   setDirect: (code: string, on: boolean) => void;
   startCall: () => void;
@@ -204,6 +232,8 @@ type State = {
 
 let bootPromise: Promise<void> | null = null;
 let saveChain: Promise<void> = Promise.resolve();
+let saveTimer = 0;
+let saveWait: { identity: Identity; vault: Vault } | null = null;
 let pumping = false;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -256,12 +286,36 @@ async function readLegacyVault(identity: LegacyIdentity): Promise<Vault> {
 
 function persist(identity: Identity, vault: Vault) {
   if (!identity.vaultKey) return;
+  saveWait = { identity, vault };
+  if (saveTimer) return;
+  saveTimer = window.setTimeout(() => {
+    saveTimer = 0;
+    const job = saveWait;
+    saveWait = null;
+    if (job) writeVault(job.identity, job.vault);
+  }, 250);
+}
+
+function writeVault(identity: Identity, vault: Vault) {
+  if (!identity.vaultKey) return;
+  if (saveTimer) {
+    window.clearTimeout(saveTimer);
+    saveTimer = 0;
+  }
+  saveWait = null;
   saveChain = saveChain
     .then(async () => {
       const sealed = await sealVault(identity.vaultKey, vault);
       localStorage.setItem(VAULT_KEY, JSON.stringify(sealed));
     })
     .catch(() => undefined);
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", () => {
+    const job = saveWait;
+    if (job) writeVault(job.identity, job.vault);
+  });
 }
 
 async function writeAccount(identity: Identity, passphrase: string) {
@@ -290,6 +344,7 @@ function snapshot(state: State): Vault {
     messages: state.messages,
     calls: state.calls,
     unread: state.unread,
+    groups: state.groups,
   };
 }
 
@@ -318,11 +373,73 @@ export async function buildIdentity(username: string): Promise<Identity | { erro
   };
 }
 
+function groupMeta(group: Group): GroupMeta {
+  return { id: group.id, name: group.name, members: group.members };
+}
+
+function threadTargets(thread: string, contacts: Contact[], groups: Group[]): Contact[] {
+  if (GROUP_ID.test(thread)) {
+    const group = groups.find((row) => row.id === thread);
+    if (!group) return [];
+    return group.members.flatMap((code) => {
+      const contact = contacts.find((row) => row.code === code);
+      return contact ? [contact] : [];
+    });
+  }
+  const contact = contacts.find((row) => row.code === thread);
+  return contact ? [contact] : [];
+}
+
+async function sealAndSend(identity: Identity, contact: Contact, id: string, ts: number, plain: string): Promise<boolean> {
+  if (contact.kind === "mesh" || !contact.publicJwk || !contact.signPublicJwk) return false;
+  const sealed = await sealText(identity, contact.publicJwk, plain);
+  const unsigned = {
+    t: "msg" as const,
+    v: 2 as const,
+    id,
+    iv: sealed.iv,
+    ct: sealed.ct,
+    fromCode: identity.code,
+    fromName: identity.username,
+    fromPub: identity.publicJwk,
+    signPub: identity.signPublicJwk,
+    ts,
+  };
+  const env: WireEnvelope = { ...unsigned, sig: await signEnvelope(identity, unsigned) };
+  return deliverLive(identity, contact.code, env);
+}
+
+async function deliverPlains(identity: Identity, people: Contact[], id: string, ts: number, plains: string[]): Promise<boolean> {
+  const live = people.filter((contact) => contact.kind === "direct" && contact.publicJwk && contact.signPublicJwk);
+  if (live.length === 0) return false;
+  let ok = true;
+  for (let i = 0; i < plains.length; i += 1) {
+    const piece = plains.length === 1 ? id : `${id}-${i}`;
+    for (const contact of live) {
+      if (!(await sealAndSend(identity, contact, piece, ts, plains[i] ?? ""))) ok = false;
+    }
+  }
+  return ok;
+}
+
+function mergeGroup(current: Group[], meta: GroupMeta, sender: string, me: string): Group[] {
+  const members = [...new Set([...meta.members, sender].filter((code) => /^\d{4}$/.test(code) && code !== me))].slice(0, 20);
+  if (members.length === 0) return current;
+  const prev = current.find((group) => group.id === meta.id);
+  const next: Group = {
+    id: meta.id,
+    name: meta.name,
+    members: [...new Set([...(prev?.members ?? []), ...members])].slice(0, 20),
+  };
+  return prev ? current.map((group) => (group.id === meta.id ? next : group)) : [...current, next];
+}
+
 export const useNock = create<State>((set, get) => {
   const commit = (partial: Partial<State>) => {
     const next = { ...partial };
     if (next.contacts) next.contacts = uniqueContacts(next.contacts);
     if (next.messages) next.messages = uniqueMessages(next.messages);
+    if (next.groups) next.groups = uniqueGroups(next.groups);
     set(next);
     const state = get();
     if (state.identity && state.phase === "ready") persist(state.identity, snapshot(state));
@@ -344,6 +461,7 @@ export const useNock = create<State>((set, get) => {
       messages: {},
       calls: [],
       unread: {},
+      groups: [],
       thread: null,
       call: null,
       typing: null,
@@ -351,6 +469,28 @@ export const useNock = create<State>((set, get) => {
       sealOk: null,
     });
     await flushPending();
+  };
+
+  const fillMembers = async (codes: string[]) => {
+    for (const code of codes) {
+      if (get().contacts.some((row) => row.code === code) || code === get().identity?.code) continue;
+      const found = await lookupCode(code).catch(() => null);
+      if (get().contacts.some((row) => row.code === code)) continue;
+      commit({
+        contacts: [
+          ...get().contacts,
+          {
+            code,
+            name: found?.username || `nock:${code}`,
+            about: found?.signJwk ? "Direct device" : "Saved contact",
+            kind: "direct",
+            presence: found?.signJwk ? "online" : "away",
+            publicJwk: found?.publicJwk,
+            signPublicJwk: found?.signJwk ?? undefined,
+          },
+        ],
+      });
+    }
   };
 
   return {
@@ -369,6 +509,7 @@ export const useNock = create<State>((set, get) => {
     typing: null,
     direct: {},
     sealOk: null,
+    groups: [],
 
     boot: () => {
       if (!bootPromise) {
@@ -396,6 +537,7 @@ export const useNock = create<State>((set, get) => {
                 messages: vault.messages,
                 calls: vault.calls,
                 unread: vault.unread,
+                groups: vault.groups ?? [],
               });
               return;
             }
@@ -445,6 +587,7 @@ export const useNock = create<State>((set, get) => {
         messages: vault.messages,
         calls: vault.calls,
         unread: vault.unread,
+        groups: vault.groups ?? [],
       });
       return { ok: true };
     },
@@ -483,6 +626,7 @@ export const useNock = create<State>((set, get) => {
 
     lock: () => {
       const identity = get().identity;
+      if (identity) writeVault(identity, snapshot(get()));
       set({
         phase: "unlock",
         identity: null,
@@ -493,6 +637,7 @@ export const useNock = create<State>((set, get) => {
         messages: {},
         calls: [],
         unread: {},
+        groups: [],
         thread: null,
         call: null,
         typing: null,
@@ -608,6 +753,7 @@ export const useNock = create<State>((set, get) => {
         messages: vault.messages,
         calls: vault.calls,
         unread: vault.unread,
+        groups: vault.groups ?? [],
         tab: "chats",
         thread: null,
         call: null,
@@ -649,6 +795,7 @@ export const useNock = create<State>((set, get) => {
         messages: {},
         calls: [],
         unread: {},
+        groups: [],
         phase: "ready",
         tab: "chats",
         thread: null,
@@ -761,25 +908,20 @@ export const useNock = create<State>((set, get) => {
       }
       if (contacts !== get().contacts) commit({ contacts });
       for (const [code, list] of Object.entries(get().messages)) {
-        const contact = get().contacts.find((row) => row.code === code);
-        if (!contact || contact.kind === "mesh" || !contact.publicJwk || !contact.signPublicJwk) continue;
+        const people = threadTargets(code, get().contacts, get().groups);
+        if (people.length === 0 || people.every((contact) => contact.kind === "mesh")) continue;
         for (const message of list) {
           if (message.from !== "me" || (message.delivery !== "pending" && message.delivery !== "held")) continue;
-          const sealed = await sealText(identity, contact.publicJwk, message.text);
-          const unsigned = {
-            t: "msg" as const,
-            v: 2 as const,
-            id: message.id,
-            iv: sealed.iv,
-            ct: sealed.ct,
-            fromCode: identity.code,
-            fromName: identity.username,
-            fromPub: identity.publicJwk,
-            signPub: identity.signPublicJwk,
-            ts: message.ts,
-          };
-          const env: WireEnvelope = { ...unsigned, sig: await signEnvelope(identity, unsigned) };
-          const ok = await deliverLive(identity, code, env);
+          const group = get().groups.find((row) => row.id === code) ?? null;
+          let plains: string[] = [];
+          if ((message.kind === "image" || message.kind === "file") && message.fileId && message.fileName && message.fileMime) {
+            const blob = await loadBlob(message.fileId).catch(() => null);
+            if (!blob) continue;
+            plains = packFile(message.fileId, message.fileName, message.fileMime, new Uint8Array(await blob.arrayBuffer()), group ? groupMeta(group) : null);
+          } else {
+            plains = [message.wire || message.text];
+          }
+          const ok = await deliverPlains(identity, people, message.id, message.ts, plains);
           if (!ok) continue;
           const next = (get().messages[code] ?? []).map((row) =>
             row.id === message.id ? { ...row, delivery: "sealed" as const } : row,
@@ -797,24 +939,26 @@ export const useNock = create<State>((set, get) => {
       const code = get().thread;
       const identity = get().identity;
       if (!trimmed || !code || !identity) return;
-      const contact = get().contacts.find((c) => c.code === code);
-      if (!contact) return;
+      const group = get().groups.find((row) => row.id === code) ?? null;
+      const contact = get().contacts.find((row) => row.code === code);
+      if (!group && !contact) return;
+      const localOnly = !group && contact?.kind === "mesh";
+      const wire = group ? packText(trimmed.slice(0, 2000), groupMeta(group)) : undefined;
       const message: ChatMessage = {
         id: randomId("m", 6),
         from: "me",
         text: trimmed.slice(0, 2000),
         ts: Date.now(),
-        delivery: contact.kind === "mesh" ? "device" : "pending",
+        delivery: localOnly ? "device" : "pending",
+        wire,
       };
-      const prev = get().messages[code] ?? [];
-      commit({ messages: { ...get().messages, [code]: [...prev, message] } });
-
-      if (contact.kind === "mesh") {
+      commit({ messages: { ...get().messages, [code]: [...(get().messages[code] ?? []), message] } });
+      if (localOnly && contact) {
         const delay = 700 + Math.min(trimmed.length * 14, 1100);
         set({ typing: code });
         window.setTimeout(() => {
           if (get().typing === code) set({ typing: null });
-          if (!get().contacts.some((c) => c.code === code)) return;
+          if (!get().contacts.some((row) => row.code === code)) return;
           const turn = (get().messages[code] ?? []).length;
           const reply: ChatMessage = {
             id: randomId("m", 6),
@@ -823,37 +967,129 @@ export const useNock = create<State>((set, get) => {
             ts: Date.now(),
             delivery: "device",
           };
-          const list = get().messages[code] ?? [];
           const unread = get().thread === code ? get().unread : { ...get().unread, [code]: (get().unread[code] ?? 0) + 1 };
           commit({
-            messages: { ...get().messages, [code]: [...list, reply] },
+            messages: { ...get().messages, [code]: [...(get().messages[code] ?? []), reply] },
             unread,
           });
         }, delay);
         return;
       }
-
-      if (!contact.publicJwk || !contact.signPublicJwk) return;
-      const sealed = await sealText(identity, contact.publicJwk, message.text);
-      const unsigned = {
-        t: "msg" as const,
-        v: 2 as const,
-        id: message.id,
-        iv: sealed.iv,
-        ct: sealed.ct,
-        fromCode: identity.code,
-        fromName: identity.username,
-        fromPub: identity.publicJwk,
-        signPub: identity.signPublicJwk,
-        ts: message.ts,
-      };
-      const env: WireEnvelope = { ...unsigned, sig: await signEnvelope(identity, unsigned) };
-      const ok = await deliverLive(identity, code, env);
+      const people = threadTargets(code, get().contacts, get().groups);
+      const ok = await deliverPlains(identity, people, message.id, message.ts, [message.wire || message.text]);
       if (!ok) return;
-      const list = (get().messages[code] ?? []).map((m) =>
-        m.id === message.id ? { ...m, delivery: "sealed" as const } : m,
-      );
-      commit({ messages: { ...get().messages, [code]: list } });
+      commit({
+        messages: {
+          ...get().messages,
+          [code]: (get().messages[code] ?? []).map((row) => (row.id === message.id ? { ...row, delivery: "sealed" as const } : row)),
+        },
+      });
+    },
+
+    sendGif: async (gif) => {
+      const code = get().thread;
+      const identity = get().identity;
+      if (!code || !identity) return "Open a chat first.";
+      const group = get().groups.find((row) => row.id === code) ?? null;
+      const wire = packGif(gif.url, gif.w, gif.h, group ? groupMeta(group) : null);
+      if (!wire) return "That GIF can't be sent.";
+      const message: ChatMessage = {
+        id: randomId("m", 6),
+        from: "me",
+        text: "GIF",
+        kind: "gif",
+        gif: { url: gif.url.split("?")[0] ?? gif.url, w: gif.w, h: gif.h },
+        ts: Date.now(),
+        delivery: "pending",
+        wire,
+      };
+      commit({ messages: { ...get().messages, [code]: [...(get().messages[code] ?? []), message] } });
+      const people = threadTargets(code, get().contacts, get().groups);
+      if (people.length > 0 && people.every((person) => person.kind === "mesh")) {
+        commit({
+          messages: {
+            ...get().messages,
+            [code]: (get().messages[code] ?? []).map((row) => (row.id === message.id ? { ...row, delivery: "device" as const } : row)),
+          },
+        });
+        return null;
+      }
+      const ok = await deliverPlains(identity, people, message.id, message.ts, [wire]);
+      if (!ok) return null;
+      commit({
+        messages: {
+          ...get().messages,
+          [code]: (get().messages[code] ?? []).map((row) => (row.id === message.id ? { ...row, delivery: "sealed" as const } : row)),
+        },
+      });
+      return null;
+    },
+
+    sendFile: async (file) => {
+      const code = get().thread;
+      const identity = get().identity;
+      if (!code || !identity) return "Open a chat first.";
+      const packed = await fileBytes(file);
+      if ("error" in packed) return packed.error;
+      const id = randomId("f", 6);
+      await saveBlob(id, packed.bytes, packed.mime);
+      const kind = packed.mime.startsWith("image/") ? "image" : "file";
+      const group = get().groups.find((row) => row.id === code) ?? null;
+      const message: ChatMessage = {
+        id,
+        from: "me",
+        text: kind === "image" ? "Photo" : packed.name,
+        kind,
+        fileId: id,
+        fileName: packed.name,
+        fileMime: packed.mime,
+        ts: Date.now(),
+        delivery: "pending",
+      };
+      commit({ messages: { ...get().messages, [code]: [...(get().messages[code] ?? []), message] } });
+      const people = threadTargets(code, get().contacts, get().groups);
+      if (people.length > 0 && people.every((person) => person.kind === "mesh")) {
+        commit({
+          messages: {
+            ...get().messages,
+            [code]: (get().messages[code] ?? []).map((row) => (row.id === id ? { ...row, delivery: "device" as const } : row)),
+          },
+        });
+        return null;
+      }
+      const plains = packFile(id, packed.name, packed.mime, packed.bytes, group ? groupMeta(group) : null);
+      const ok = await deliverPlains(identity, people, id, message.ts, plains);
+      if (!ok) return null;
+      commit({
+        messages: {
+          ...get().messages,
+          [code]: (get().messages[code] ?? []).map((row) => (row.id === id ? { ...row, delivery: "sealed" as const } : row)),
+        },
+      });
+      return null;
+    },
+
+    createGroup: (name, codes) => {
+      const title = name.trim().slice(0, 32);
+      const me = get().identity;
+      if (!me) return "Set up this device first.";
+      if (!title) return "Name the group.";
+      const members = [
+        ...new Set(
+          codes
+            .map((code) => code.replace(/\D/g, "").slice(0, 4))
+            .filter((code) => code.length === 4 && code !== me.code && get().contacts.some((person) => person.code === code && person.kind === "direct")),
+        ),
+      ];
+      if (members.length < 1) return "Pick at least one person.";
+      const id = randomId("g", 6);
+      commit({
+        groups: [...get().groups, { id, name: title, members }],
+        thread: id,
+        tab: "chats",
+        call: null,
+      });
+      return null;
     },
 
     receive: async (env) => {
@@ -869,17 +1105,17 @@ export const useNock = create<State>((set, get) => {
         receiving.delete(body);
         return;
       }
-      const already = Object.values(get().messages).some((list) => list.some((m) => m.id === env.id));
+      const already = Object.values(get().messages).some((list) => list.some((row) => row.id === env.id));
       if (already) return;
       let contacts = uniqueContacts(get().contacts);
-      const known = contacts.find((c) => c.code === code);
+      const known = contacts.find((row) => row.code === code);
       if (known?.kind === "mesh") return;
       if (known?.publicJwk && !sameKey(known.publicJwk, env.fromPub)) return;
       if (known?.signPublicJwk && !sameKey(known.signPublicJwk, env.signPub)) return;
       const text = await openText(identity, known?.publicJwk ?? env.fromPub, { iv: env.iv, ct: env.ct });
       if (!text) return;
       contacts = uniqueContacts(get().contacts);
-      if (!contacts.some((c) => c.code === code)) {
+      if (!contacts.some((row) => row.code === code)) {
         contacts = uniqueContacts([
           ...contacts,
           {
@@ -893,21 +1129,74 @@ export const useNock = create<State>((set, get) => {
           },
         ]);
       }
-      const list = get().messages[code] ?? [];
-      if (list.some((m) => m.id === env.id)) return;
+      const parsed = unpack(text);
+      let groups = get().groups;
+      if (parsed?.group) groups = mergeGroup(groups, parsed.group, code, identity.code);
+      const thread = parsed?.group?.id ?? code;
+      if (parsed?.kind === "file") {
+        if ((get().messages[thread] ?? []).some((row) => row.id === parsed.id)) {
+          commit({ contacts, groups });
+          return;
+        }
+        let bag = fileParts.get(parsed.id);
+        if (!bag) {
+          bag = { n: parsed.n, name: parsed.name, mime: parsed.mime, parts: new Map() };
+          fileParts.set(parsed.id, bag);
+        }
+        bag.parts.set(parsed.i, parsed.b);
+        const bytes = joinChunks(bag.parts, bag.n);
+        if (!bytes) {
+          commit({ contacts, groups });
+          return;
+        }
+        fileParts.delete(parsed.id);
+        await saveBlob(parsed.id, bytes, parsed.mime);
+        const kind = parsed.mime.startsWith("image/") ? "image" : "file";
+        const ts = env.ts || Date.now();
+        const unread = get().thread === thread ? get().unread : { ...get().unread, [thread]: (get().unread[thread] ?? 0) + 1 };
+        commit({
+          contacts,
+          groups,
+          unread,
+          messages: {
+            ...get().messages,
+            [thread]: [
+              ...(get().messages[thread] ?? []),
+              {
+                id: parsed.id,
+                from: "them",
+                text: kind === "image" ? "Photo" : parsed.name,
+                kind,
+                fileId: parsed.id,
+                fileName: parsed.name,
+                fileMime: parsed.mime,
+                ts,
+                delivery: "sealed",
+              },
+            ],
+          },
+        });
+        void fillMembers(groups.find((row) => row.id === thread)?.members ?? []);
+        return;
+      }
       const ts = env.ts || Date.now();
+      const display = !parsed || parsed.kind === "text" ? (parsed?.kind === "text" ? parsed.text : text) : "GIF";
+      const list = get().messages[thread] ?? [];
+      if (list.some((row) => row.id === env.id)) return;
       const last = list[list.length - 1];
-      if (last && last.from === "them" && last.text === text && Math.abs(last.ts - ts) < 5000) return;
-      const unread =
-        get().thread === code ? get().unread : { ...get().unread, [code]: (get().unread[code] ?? 0) + 1 };
+      if (last && last.from === "them" && (last.kind ?? "text") === "text" && last.text === display && Math.abs(last.ts - ts) < 5000) return;
+      const unread = get().thread === thread ? get().unread : { ...get().unread, [thread]: (get().unread[thread] ?? 0) + 1 };
+      const message: ChatMessage =
+        parsed?.kind === "gif"
+          ? { id: env.id, from: "them", text: "GIF", kind: "gif", gif: { url: parsed.url, w: parsed.w, h: parsed.h }, ts, delivery: "sealed" }
+          : { id: env.id, from: "them", text: display, ts, delivery: "sealed" };
       commit({
         contacts,
+        groups,
         unread,
-        messages: {
-          ...get().messages,
-          [code]: [...list, { id: env.id, from: "them", text, ts, delivery: "sealed" }],
-        },
+        messages: { ...get().messages, [thread]: [...list, message] },
       });
+      if (parsed?.group) void fillMembers(groups.find((row) => row.id === thread)?.members ?? []);
     },
 
     setDirect: (code, on) => set({ direct: { ...get().direct, [code]: on } }),
